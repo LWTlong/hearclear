@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "packId": "ai.en.zh-Hans",
+  "version": "1.0.0",
+  "sourceLang": "en",
+  "targetLang": "zh-Hans",
+  "domain": "ai",
+  "entries": [
+    {
+      "id": "ai.llm",
+      "source": "LLM",
+      "mode": "keep",
+      "caseSensitive": false,
+      "target": "LLM"
+    },
+    {
+      "id": "ai.token",
+      "source": "token",
+      "mode": "context",
+      "caseSensitive": false,
+      "target": "词元",
+      "hint": "仅在讨论语言模型时采用"
+    },
+    {
+      "id": "ai.inference",
+      "source": "inference",
+      "mode": "fixed",
+      "caseSensitive": false,
+      "target": "推理"
+    }
+  ]
+}

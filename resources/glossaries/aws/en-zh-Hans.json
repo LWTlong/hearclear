@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "packId": "aws.en.zh-Hans",
+  "version": "1.0.0",
+  "sourceLang": "en",
+  "targetLang": "zh-Hans",
+  "domain": "aws",
+  "entries": [
+    {
+      "id": "aws.s3",
+      "source": "Amazon S3",
+      "mode": "keep",
+      "caseSensitive": false,
+      "target": "Amazon S3"
+    },
+    {
+      "id": "aws.cold-start",
+      "source": "cold start",
+      "mode": "fixed",
+      "caseSensitive": false,
+      "target": "冷启动"
+    },
+    {
+      "id": "aws.access-token",
+      "source": "access token",
+      "mode": "fixed",
+      "caseSensitive": false,
+      "target": "访问令牌"
+    },
+    {
+      "id": "aws.token",
+      "source": "token",
+      "mode": "context",
+      "caseSensitive": false,
+      "target": "令牌",
+      "hint": "仅在认证或访问控制语境采用"
+    }
+  ]
+}

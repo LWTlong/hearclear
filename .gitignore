@@ -1,5 +1,6 @@
 node_modules/
-dist/
-dist-*/
-*.local
-.DS_Store
+out/
+artifacts/
+*.log
+.env.local
+*.gguf

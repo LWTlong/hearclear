@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="800" viewBox="0 0 1440 800" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0d1825"/><stop offset=".58" stop-color="#173346"/><stop offset=".83" stop-color="#609896"/><stop offset="1" stop-color="#fee0ad"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#dcfce6"/><stop offset=".25" stop-color="#79e2d0" stop-opacity=".5"/><stop offset="1" stop-color="#79e2d0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#83bbb4"/><stop offset=".19" stop-color="#366579"/><stop offset="1" stop-color="#101c2a"/>
+    </linearGradient>
+    <pattern id="stars" width="421" height="299" patternUnits="userSpaceOnUse" fill="#d1f9ff">
+      <circle cx="51" cy="170" r="1"/><circle cx="260" cy="68" r=".7"/><circle cx="191" cy="216" r=".6"/><circle cx="340" cy="145" r="1.2"/><circle cx="308" cy="264" r=".7"/><circle cx="407" cy="89" r=".6"/><circle cx="99" cy="31" r=".85"/>
+    </pattern>
+    <path id="far" d="M0 425 86 451 203 420 293 493 391 524 474 568 527 554 638 599 710 595 757 611 816 598 843 601 920 573 960 578 1036 549 1154 528 1250 462 1321 481 1440 385V640H0Z"/>
+    <path id="near" d="M0 408 91 454 136 452 223 511 289 521 345 556 455 575 500 600 551 603 670 632H0Z M1440 439 1370 470 1313 507 1273 509 1190 535 1115 582 1039 592 973 615 904 624 856 632H1440Z"/>
+    <path id="coast" d="M0 477 61 528 154 542 222 588 327 608 375 632 424 642 511 656H0Z M1440 522 1378 532 1283 585 1247 590 1194 620 1116 633 1024 647H1440Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1440v637H0z"/>
+  <path fill="url(#stars)" opacity=".45" d="M0 0h1440v460H0z"/>
+  <ellipse cx="815" cy="615" rx="615" ry="255" fill="url(#light)"/>
+  <use href="#far" fill="#386071" opacity=".68"/>
+  <path fill="url(#water)" d="M0 624h1440v176H0z"/>
+  <ellipse cx="801" cy="624" rx="239" ry="88" fill="url(#light)" opacity=".7"/>
+  <use href="#near" transform="translate(0 1264) scale(1 -1)" fill="#122838" opacity=".54"/>
+  <use href="#near" fill="#1b3749"/>
+  <use href="#coast" transform="translate(0 1304) scale(1 -1)" fill="#0c1a28" opacity=".72"/>
+  <use href="#coast" fill="#102130"/>
+  <path fill="none" stroke="#ccf3ee" opacity=".37" d="M559 638h86m29 0h171m-87 6h114m-269 10h194m12 0h31m-61 8h80m-142 6h89m53 8h138m-401 6h189m51 8h66m-203 15h109m27 10h176m-517 17h188m39 9h150m-24 18h74"/>
+  <path fill="#0c1824" d="m0 615 65 28 46 6 72 44 114 27 56 27 106 17 144 36H0ZM1440 603l-46 29-141 40-147 63-114 20-98 45h546Z"/>
+</svg>

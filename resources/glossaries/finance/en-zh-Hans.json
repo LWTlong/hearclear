@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "packId": "finance.en.zh-Hans",
+  "version": "1.0.0",
+  "sourceLang": "en",
+  "targetLang": "zh-Hans",
+  "domain": "finance",
+  "entries": [
+    {
+      "id": "finance.bank",
+      "source": "bank",
+      "mode": "context",
+      "caseSensitive": false,
+      "target": "银行",
+      "hint": "仅在金融机构语境采用，河岸按原义翻译"
+    },
+    {
+      "id": "finance.interest-rate",
+      "source": "interest rate",
+      "mode": "fixed",
+      "caseSensitive": false,
+      "target": "利率"
+    },
+    {
+      "id": "finance.cash-flow",
+      "source": "cash flow",
+      "mode": "fixed",
+      "caseSensitive": false,
+      "target": "现金流"
+    }
+  ]
+}

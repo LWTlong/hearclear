@@ -1,0 +1,124 @@
+:root {
+  color-scheme: dark;
+  --ink: #10151d;
+  --panel: #19212d;
+  --raised: #263141;
+  --text: #eff3f8;
+  --muted: #a5b1c2;
+  --ice: #79e2d0;
+  --line: #bcd7eb24;
+  --fast: 140ms cubic-bezier(.23,1,.32,1);
+  font: 14px 'Segoe UI Variable', 'Microsoft YaHei UI', sans-serif;
+  background: var(--ink);
+  color: var(--text);
+}
+* { box-sizing: border-box }
+body, h1, p { margin: 0 }
+body { overflow: hidden; user-select: none }
+button, input { color: inherit; font: inherit; border: 0; background: none; min-width: 0 }
+button {
+  height: 32px; min-width: 32px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 7px; padding: 0 8px; cursor: pointer;
+  transition: background-color var(--fast), color var(--fast), transform var(--fast);
+}
+button:disabled { opacity: .38; cursor: default }
+button:enabled:hover { background-color: #d1edff12; color: var(--text) }
+button:enabled:active { transform: scale(.96) }
+button:focus-visible { outline: 2px solid var(--ice); outline-offset: -2px }
+input { flex: 1; height: 100%; outline: none }
+input::placeholder { color: var(--muted) }
+.icon { flex: none; width: 17px; height: 17px }
+.mark { color: var(--ice); stroke-width: 2.8 }
+header { height: 88px; color: var(--muted) }
+.top, nav, .tab, .bar, form, .media, h1, .links { display: flex; align-items: center }
+.top { height: 40px; padding: 0 200px 0 16px; gap: 8px; -webkit-app-region: drag }
+.top .job { margin-left: auto; gap: 8px; font-size: 12px; color: var(--ice); white-space: nowrap }
+.top .job .icon { width: 14px }
+.top .remote { color: #ffce98; margin-left: 8px; font-size: 12px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.top > .mark { width: 22px; height: 22px; margin-right: 6px }
+.top button, nav { -webkit-app-region: no-drag }
+nav { min-width: 0; overflow: auto hidden; scrollbar-width: none; gap: 3px; height: 100%; align-items: end }
+.tab { flex: 0 1 200px; min-width: 106px; height: 34px; padding-right: 5px; border-radius: 9px 9px 0 0; font-size: 13px }
+.tab:hover { background: #ffffff08 }
+.tab.selected { color: var(--text); background: var(--panel) }
+.tab button:first-child { gap: 9px; justify-content: start; min-width: 0; padding: 0 10px; flex: 1; background: transparent }
+.tab button:last-child { height: 22px; min-width: 22px; padding: 0; border-radius: 5px }
+.tab span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.tab .icon, .address .icon { width: 14px; height: 14px }
+.bar { height: 48px; padding: 0 16px 2px 10px; gap: 2px; background: var(--panel); border-bottom: 1px solid #0003 }
+form { border: 1px solid var(--line); transition: border-color var(--fast), box-shadow var(--fast) }
+.address { position: relative; height: 32px; min-width: 0; flex: 1; margin: 0 14px 0 10px; border-radius: 8px; padding: 0 12px; gap: 8px; background: var(--ink); font-size: 13px }
+.address input { color: var(--text) }
+.address small { color: #ffb3a3; white-space: nowrap }
+.address.loading::after { content: ''; position: absolute; inset: auto 3% -1px; height: 2px; background: var(--ice) }
+.media { gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap }
+.media.found { color: var(--ice) }
+.media span { min-width: 36px; color: var(--text) }
+.media .captions { width: 19px; height: 19px }
+.bar > .player { font-size: 12px; margin-left: 6px; white-space: nowrap; color: var(--ice); border: 1px solid var(--line) }
+.language { margin-left: 10px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font: inherit; font-size: 12px }
+.language:focus-visible { outline: 2px solid var(--ice) }
+.links button.open-file { color: var(--text); background: #0d1d3280; gap: 8px }
+.links .open-file .icon { width: 17px; height: 17px; opacity: 1; color: var(--ice); transform: none }
+.translation {
+  display: flex; align-items: center; flex: none; width: 118px; margin-left: 12px; border-radius: 9px;
+  background: var(--raised); color: var(--text); transition: background-color var(--fast), color var(--fast);
+}
+.translation:has([aria-label="识别当前声音"]) { width: 152px }
+.translation.on { background: #79e2d01c; color: var(--ice) }
+.translation.failed { color: #ffb3a3 }
+.translation button:first-child { flex: 1; font-size: 13px; gap: 7px; white-space: nowrap }
+.translation button + button { min-width: 28px; height: 26px; margin-right: 3px; padding: 0 }
+.translation .close { width: 15px; height: 15px }
+.translation .mark { width: 16px; height: 16px }
+@media (max-width: 920px) {
+  .media span, .media .pause, .media .play { display: none }
+}
+main { height: calc(100vh - 88px) }
+.start {
+  display: grid; justify-items: center; align-content: center; padding-bottom: min(15vh, 160px);
+  background: url('./sound.svg') center bottom / 100% 100% no-repeat, #0e1c29;
+}
+.intro { width: min(740px, 91vw); text-align: center }
+.start { overflow:auto; padding:28px 0 min(10vh,96px); align-content:safe center }
+.tagline { color:#bed1db; font-size:15px; margin-top:14px; letter-spacing:.08em }
+.start .entry { max-width:620px; margin:clamp(20px,4vh,36px) auto 0 }
+.actions { margin:32px auto 0; display:grid; grid-template-columns:repeat(4,1fr); border:1px solid var(--line); border-radius:18px; background:#101e2cd9; padding:8px; box-shadow:0 16px 48px #07111e45 }
+.actions button { height:auto; display:grid; text-align:left; justify-content:start; padding:16px 14px; border-radius:12px; gap:5px }
+.actions .icon { width:23px; height:23px; color:var(--ice); margin-bottom:9px; transition:transform var(--fast) }
+.actions strong { font-size:15px; font-weight:550 }
+.actions small { color:#a9bfcd; font-size:12px }
+.panel-button { gap:5px; font-size:12px; white-space:nowrap; margin-left:5px }
+.panel-button[aria-pressed=true] { color:var(--ice); background:#79e2d012 }
+@media (prefers-reduced-motion:no-preference) and (hover:hover) { .actions button:hover .icon { transform:translateY(-2px) } }
+@media (max-width:1160px) { .panel-button span { display:none } .bar { padding-inline:6px } .bar .address { margin-inline:4px } }
+@media (max-width:1020px) { .bar .media { max-width:145px; overflow:hidden } .bar > button[aria-label='主页'], .bar > button[aria-label='前进'] { display:none } .bar .translation { margin-left:4px } }
+@media (max-height:640px) { .start { padding:12px 0 } .tagline { display:none } .actions { margin-top:18px } .actions button { padding-block:10px } }
+h1 { justify-content: center; gap: 16px; font-size: clamp(40px, 6vh, 56px); font-weight: 600; letter-spacing: -.055em; line-height: 1.15 }
+h1 .mark { width: 1.05em; height: 1.05em; stroke-width: 2.45; filter: drop-shadow(0 0 16px #79e2d033) }
+.entry { height: 60px; margin-top: clamp(24px, 5vh, 42px); padding: 0 10px 0 20px; gap: 12px; border-radius: 16px; background: #101f2bf2; box-shadow: 0 14px 36px #020f1d42; font-size: 16px }
+.entry > .icon { width: 21px; height: 21px; color: var(--muted) }
+.entry button { width: 38px; height: 38px; background: var(--ice); color: var(--ink); border-radius: 10px }
+.entry button:disabled { background: var(--raised); color: var(--muted); opacity: 1 }
+.entry button:enabled:hover, .error button:hover { background: #b6f7ea; color: var(--ink) }
+form:focus-within { border-color: #79e2d0a6; box-shadow: 0 0 0 3px #79e2d015, 0 14px 36px #020f1d26 }
+form.invalid { border-color: #ffb3a3 }
+.intro { position: relative }
+.intro [role=alert] { position: absolute; width: 100%; bottom: -26px; font-size: 13px; color: #ffcbbe }
+.links { justify-content: center; gap: 10px; margin-top: 16px }
+.links button { background:#0d1d32c9; color: #e1f1fa; font-size: 13px; padding: 0 12px; gap: 6px }
+.links button.demo { background:var(--ice); color:var(--ink); font-weight:600 }
+.links button.demo:hover { background:#a6f3e6; color:var(--ink) }
+.links button.demo .play { transform:none; opacity:1; fill:currentColor }
+.links button:enabled:hover { background:#284553 }
+.links button.open-file { background:#0d1d32c9 }
+.links .icon { width: 12px; height: 12px; opacity: .65; transform: rotate(-45deg) }
+.error { display: grid; place-items: center; align-content: center; gap: 12px }
+.error h2 { margin: 0; max-width: 80vw; overflow-wrap: anywhere }
+.error p { color: var(--muted) }
+.error > .icon { width: 36px; height: 36px; color: var(--muted) }
+.error button { margin-top: 12px; padding: 0 18px; background: var(--ice); color: var(--ink) }
+@media (prefers-reduced-motion: reduce) {
+  button, form { transition: none }
+  button:enabled:active { transform: none }
+}

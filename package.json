@@ -1,20 +1,43 @@
 {
-  "name": "hearclear",
-  "version": "0.1.0",
+  "name": "hearclear-desktop",
+  "version": "0.2.0",
   "private": true,
-  "type": "module",
+  "main": "out/main/index.js",
+  "engines": { "node": ">=22.18.0" },
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "build:full": "node scripts/build.mjs --model",
-    "watch": "node scripts/build.mjs --watch",
-    "typecheck": "tsc --noEmit"
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "build:win": "npm run build && node scripts/build-win.mjs",
+    "lint": "eslint src tests scripts/build-win.mjs electron.vite.config.ts",
+    "test:workspace": "npm run build && node tests/workspace.mjs",
+    "test:online": "npm run build && node tests/online.mjs",
+    "test:live": "npm run build && node tests/browser.mjs --live --latency",
+    "test:fallback": "npm run build && node tests/fallback.mjs",
+    "test:provider": "npm run build && node tests/provider.mjs",
+    "test:quality": "npm run build && node tests/quality.mjs",
+    "test:languages": "npm run build && node tests/languages.mjs",
+    "test:save": "npm run build && node tests/save.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "npm run build && node tests/browser.mjs",
+    "test:settings": "npm run build && node tests/settings.mjs",
+    "bench": "npm run build && node tests/bench.mjs"
   },
   "dependencies": {
-    "@huggingface/transformers": "^3.6.0"
+    "vue": "3.5.47"
   },
   "devDependencies": {
-    "@types/chrome": "^0.3.0",
-    "esbuild": "^0.25.0",
-    "typescript": "^5.8.0"
+    "@types/node": "^24.10.1",
+    "@vitejs/plugin-vue": "6.1.1",
+    "electron": "45.7.0",
+    "electron-vite": "6.0.0",
+    "eslint": "10.17.0",
+    "eslint-plugin-vue": "10.13.0",
+    "playwright-core": "1.66.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vue-eslint-parser": "10.5.1",
+    "vue-tsc": "3.4.1"
   }
 }
