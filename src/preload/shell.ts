@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BrowserBridge } from '../shared/browser'
 
 const bridge: BrowserBridge = {
+  siteLogin: (id, origin, request) => ipcRenderer.invoke('browser:site-login', id, origin, request),
   diagnostic: id => ipcRenderer.invoke('browser:diagnostic', id),
   saveOriginal: id => ipcRenderer.invoke('export:original', id),
   exportLocal: (id, options) => ipcRenderer.invoke('export:local', id, options),

@@ -9,6 +9,30 @@ export function playerCaption(video: HTMLVideoElement) {
   return text.length <= 500 ? text : ''
 }
 
+const transcriptOwners = new WeakMap<Element, string>()
+// A transcript already displayed by the current watch page can outlive its CC request.
+export function youtubeTranscript(video: HTMLVideoElement, identity: string) {
+  const watch = video.closest('ytd-watch-flexy')
+  if (!watch || `${watch.getAttribute('video-id')}:video` !== identity || !Number.isFinite(video.duration)) return
+  const panel = watch.querySelector('[target-id="engagement-panel-searchable-transcript"]')
+  if (!panel?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !panel.getBoundingClientRect().width) return
+  const elements = panel.querySelectorAll('ytd-transcript-segment-renderer')
+  if (elements.length < 2 || elements.length > 4000) return
+  const previous = transcriptOwners.get(elements[0])
+  if (previous && previous !== identity) return
+  transcriptOwners.set(elements[0], identity)
+  const rows: { start: number; text: string }[] = []
+  for (const el of elements) {
+    const stamp = el.querySelector('.segment-timestamp')?.textContent?.trim()
+    const text = el.querySelector('.segment-text')?.textContent?.trim()
+    if (!stamp || !/^\d{1,3}(:[0-5]\d){1,2}$/.test(stamp) || !text || text.length > 500) return
+    const start = stamp.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
+    if (start >= video.duration || (rows.length && start <= rows.at(-1)!.start)) return
+    rows.push({ start, text })
+  }
+  return rows
+}
+
 export function mediaIdentity(video?: HTMLVideoElement) {
   if (!video || !/(^|\.)youtube\.com$/.test(location.hostname)) return ''
   const url = new URL(location.href)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parsePlaylist, sameSpeech, speechWindow, validInput } from '../src/shared/speech.mts'
+import { observedRendition, parsePlaylist, sameSpeech, speechWindow, validInput } from '../src/shared/speech.mts'
 import { voiceRange } from '../src/shared/boundary.mts'
 import { isCommand } from '../src/shared/policy.mts'
 
@@ -22,6 +22,22 @@ test('VOD playlist uses actual fragment durations and rejects external or protec
     assert.throws(() => parsePlaylist(playlist(name), url))
   }
   assert.throws(() => parsePlaylist(playlist('a.ts').replace('#EXT-X-ENDLIST', ''), url))
+})
+
+test('HLS selects an observed rendition and restricts initialization and media to its directory', () => {
+  const url = 'https://cdn.example/film/master.m3u8'
+  const child = 'https://cdn.example/film/stream.m3u8?v=1'
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nstream.m3u8?v=1'
+  assert.ok(observedRendition(master,url,child))
+  assert.ok(!observedRendition(master,url,child+'2'))
+  assert.ok(!observedRendition(master+'\n#EXT-X-SESSION-KEY:METHOD=AES-128',url,child))
+  const vod = '#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI="audio/init.mp4"\n#EXTINF:4,\naudio/part.1.m4s\n#EXT-X-ENDLIST'
+  const [part] = parsePlaylist(vod,child)
+  assert.equal(part.initialization,'https://cdn.example/film/audio/init.mp4')
+  assert.equal(part.url,'https://cdn.example/film/audio/part.1.m4s')
+  for (const bad of ['../init.mp4','/elsewhere/init.mp4','https://other.example/init.mp4','%2e%2e/init.mp4','audio/init.mp4?token=x']) {
+    assert.throws(()=>parsePlaylist(vod.replace('audio/init.mp4',bad),child))
+  }
 })
 
 test('pretranslation stops at a gap, resumes below 15s and fills to 45s', () => {

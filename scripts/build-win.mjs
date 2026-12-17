@@ -10,10 +10,10 @@ const config = parseEnv(await readFile('.env.local', 'utf8').catch(error => {
   return ''
 }))
 const paths = {}
-for (const key of ['FFMPEG', 'WHISPER_SERVER', 'WHISPER_MODEL', 'WHISPER_TURBO', 'VAD', 'LLAMA_SERVER', 'MODEL', 'CUDA_CACHE']) {
+for (const key of ['FFMPEG', 'WHISPER_SERVER', 'WHISPER_MODEL', 'WHISPER_TURBO', 'VAD', 'LLAMA_SERVER', 'MODEL', 'CUDA_CACHE', 'LLAMA_CUDA', 'COMFY_HOME']) {
   const value = process.env[`HEARCLEAR_${key}`] ?? config[`HEARCLEAR_${key}`]
-  if (!value && ['WHISPER_TURBO', 'CUDA_CACHE'].includes(key)) continue
-  if (!value || !isAbsolute(value) || (key !== 'CUDA_CACHE' && !(await stat(value)).isFile())) throw Error(`Configure HEARCLEAR_${key}`)
+  if (!value && ['WHISPER_TURBO', 'CUDA_CACHE', 'COMFY_HOME', 'LLAMA_CUDA'].includes(key)) continue
+  if (!value || !isAbsolute(value) || (key === 'COMFY_HOME' ? !(await stat(value)).isDirectory() : key !== 'CUDA_CACHE' && !(await stat(value)).isFile())) throw Error(`Configure HEARCLEAR_${key}`)
   paths[key] = value
 }
 const parent = resolve('artifacts/build')
@@ -31,6 +31,7 @@ if (demo) {
   await cp(demo, join(app, 'resources/demo.mp4'))
 }
 await cp('resources/glossaries', join(app, 'resources/glossaries'), { recursive: true })
+await cp('resources/hearclear_workflow.py', join(app, 'resources/hearclear_workflow.py'))
 await writeFile(join(app, 'package.json'), JSON.stringify({ name: pkg.name, productName: 'HearClear', version: pkg.version, main: pkg.main }))
 await writeFile(join(app, 'local-runtime.json'), JSON.stringify(paths))
 console.log('Local Windows build:', join(directory, 'HearClear.exe'))

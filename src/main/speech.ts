@@ -27,7 +27,7 @@ function wave(pcm: Buffer) {
 type RawBlock = SpeechBlock & { language: SpeechInput['language'] }
 export type SpeechCache = Map<string, RawBlock>
 
-export async function recognize(source: Source, input: SpeechInput, signal: AbortSignal, bilingual = true, raw?: SpeechCache): Promise<SpeechBlock> {
+export async function recognize(source: Source, input: SpeechInput, signal: AbortSignal, bilingual = true, raw?: SpeechCache): Promise<RawBlock> {
   const key = [input.language, input.durationMs, input.startMs].join('/')
   let block = raw?.get(key)
   if (block && source.kind === 'local') {

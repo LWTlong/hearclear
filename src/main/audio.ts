@@ -9,11 +9,14 @@ import { isAbsolute } from 'node:path'
 import { mediaRequest } from './media-request.mjs'
 import { dashAudio } from '../shared/dash.mjs'
 import type { Candidate } from '../shared/media.mjs'
-import { blockMs, overlapMs, parsePlaylist, type SpeechInput } from '../shared/speech.mjs'
+import { blockMs, observedRendition, overlapMs, parsePlaylist, type SpeechInput } from '../shared/speech.mjs'
 import type { LocalFile } from './local'
 
 const maxBytes = 8 * 1024 * 1024
-export type Source = { kind: 'local'; file: LocalFile } | Candidate
+type PlayerBuffer = import('./player-buffer').PlayerBuffer
+export type WebSource = (Candidate | import('./cached-audio.mjs').CachedAudio) & { buffer?: PlayerBuffer }
+export type Source = { kind: 'local'; file: LocalFile } | WebSource
+export class CacheGap extends Error {}
 
 export function resolveSource(local: LocalFile | undefined, page: string, input: SpeechInput, fixtureOrigin?: string): Source | null {
   if (local) return page === local.url && input.src === local.url + 'video.mp4' ? { kind: 'local', file: local } : null
@@ -29,26 +32,42 @@ export function resolveSource(local: LocalFile | undefined, page: string, input:
   return null
 }
 
+// Only these fixed messages may reach diagnostics. Network errors can contain private URLs.
+export class MediaFailure extends Error {
+  constructor(readonly stage: 'read' | 'decoded' | 'aligned', reason: string, readonly rebuffer = false) { super(reason) }
+}
+
 async function readBounded(url: string, limit: number, signal: AbortSignal, range?: string) {
-  const response = await mediaRequest(url, signal, range)
-  if (response.statusCode !== (range ? 206 : 200) || Number(response.headers['content-length']) > limit) {
-    response.destroy()
-    throw Error('Invalid media response')
+  try {
+    const response = await mediaRequest(url, signal, range)
+    const status = response.statusCode
+    if (status !== (range ? 206 : 200) || Number(response.headers['content-length']) > limit) {
+      response.destroy()
+      if (range && status === 200) throw new MediaFailure('read', '服务器不支持分段读取', true)
+      if (status === 401 || status === 403) throw new MediaFailure('read', '网站拒绝未携带登录信息的预读请求')
+      throw new MediaFailure('read', '媒体响应不符合预读要求')
+    }
+    const parts: Buffer[] = []
+    let bytes = 0
+    for await (const chunk of response) {
+      bytes += chunk.length
+      if (bytes > limit) throw new MediaFailure('read', '媒体数据超过单次预读上限')
+      parts.push(Buffer.from(chunk))
+    }
+    return { data: Buffer.concat(parts), range: response.headers['content-range'] }
+  } catch (error) {
+    if (error instanceof MediaFailure) throw error
+    if (error instanceof Error && error.message === 'Reserved media address') throw new MediaFailure('read', '域名解析到保留地址，已停止独立预读', true)
+    if (error instanceof Error && error.message === 'Private media address') throw new MediaFailure('read', '媒体地址解析到内网或保留地址，已停止预读')
+    throw new MediaFailure('read', signal.aborted ? '预读超时' : '无法连接或读取媒体服务器')
   }
-  const parts: Buffer[] = []
-  let bytes = 0
-  for await (const chunk of response) {
-    bytes += chunk.length
-    if (bytes > limit) throw Error('Media limit')
-    parts.push(Buffer.from(chunk))
-  }
-  return { data: Buffer.concat(parts), range: response.headers['content-range'] }
 }
 
 // FFmpeg can seek, but never receives a page URL or follows remote redirects.
-async function withRanges(url: string, signal: AbortSignal, run: (url: string) => Promise<Buffer>) {
+async function withRanges(url: string, signal: AbortSignal, run: (url: string) => Promise<Buffer>, buffer?: PlayerBuffer) {
   const path = '/' + randomUUID()
   let remaining = maxBytes
+  let failure: MediaFailure | undefined
   let bytes = 0
   const server = createServer(async (req, res) => {
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
@@ -58,12 +77,15 @@ async function withRanges(url: string, signal: AbortSignal, run: (url: string) =
       const end = Math.min(start + 65535, range[2] ? Number(range[2]) : Infinity)
       if (remaining < end - start + 1) throw Error('Read budget exceeded')
       remaining -= end - start + 1
-      const part = await readBounded(url, end - start + 1, signal, `bytes=${start}-${end}`)
+      const part = buffer ? await buffer.read(start, end, signal) : await readBounded(url, end - start + 1, signal, `bytes=${start}-${end}`)
       bytes += part.data.length
       const total = part.range?.match(/^bytes (\d+)-(\d+)\/(\d+)$/)
       if (!total || Number(total[1]) !== start || Number(total[2]) !== start + part.data.length - 1) throw Error('Invalid byte range')
       res.writeHead(206, { 'Content-Range': part.range!, 'Content-Length': part.data.length, 'Accept-Ranges': 'bytes' }).end(part.data)
-    } catch { res.writeHead(502).end() }
+    } catch (error) {
+      failure ??= error instanceof MediaFailure ? error : new MediaFailure('read', buffer ? '当前播放器尚未缓冲所需的音频区间' : '分段响应无效或超出预读上限')
+      res.writeHead(502).end()
+    }
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -72,6 +94,10 @@ async function withRanges(url: string, signal: AbortSignal, run: (url: string) =
     if (!addr || typeof addr === 'string') throw Error('Cannot bind media reader')
     const pcm = await run(`http://127.0.0.1:${addr.port}${path}`)
     return { pcm, bytes }
+  } catch {
+    if (failure) throw failure
+    if (buffer && signal.aborted) throw new MediaFailure('read', '当前播放器尚未缓冲所需的音频区间')
+    throw new MediaFailure('decoded', bytes ? '无法解码该区间的音频，请检查视频音轨' : '解码器未能读取媒体，请检查 FFmpeg 或网络连接')
   } finally {
     server.close()
     server.closeAllConnections()
@@ -129,21 +155,47 @@ export async function readWindow(source: Source, input: SpeechInput, cancel: Abo
     })
     return { pcm, startMs, bytes: null }
   }
+  if (source.kind === 'cache') {
+    const window = await source.window(startMs, endMs, signal).catch(() => {
+      throw new MediaFailure('read', '公开音频缓存缺失、受保护或时间轴不唯一')
+    })
+    if (!window) throw new CacheGap()
+    try {
+      const pcm = await decode(['-protocol_whitelist', 'pipe', '-f', 'mov', '-enable_drefs', '0', '-i', 'pipe:0', '-ss', String(window.offset)], duration, signal, window.data)
+      return { pcm, startMs, bytes: window.data.length }
+    } catch { throw new MediaFailure('decoded', '无法解码播放器缓存中的音频分片') }
+  }
   if (source.kind !== 'hls' && source.kind !== 'dash') {
     const result = await withRanges(source.url, signal, url => decode([...seek, '-protocol_whitelist', 'http,tcp',
-      '-request_size', '65536', '-initial_request_size', '65536', '-i', url], duration, signal))
+      '-request_size', '65536', '-initial_request_size', '65536', '-i', url], duration, signal), source.buffer)
     return { ...result, startMs }
   }
-  const manifest = await readBounded(source.url, 64 * 1024, signal)
-  const dash = source.kind === 'dash' ? dashAudio(manifest.data.toString(), source.url) : undefined
-  const segments = dash?.segments ?? parsePlaylist(manifest.data.toString(), source.url)
-  if (Math.abs(segments.at(-1)!.end * 1000 - input.durationMs) > 200) throw Error('Audio timeline mismatch')
+  const manifest = await readBounded(source.url, source.kind === 'hls' ? 256 * 1024 : 64 * 1024, signal)
+  const other = source.otherPlaylist ? await readBounded(source.otherPlaylist, 256 * 1024, signal) : undefined
+  let initialization, segments
+  try {
+    const text = manifest.data.toString()
+    if (source.kind === 'dash') {
+      const dash = dashAudio(text, source.url)
+      segments = dash.segments
+      initialization = dash.initialization
+    } else {
+      if (other && source.otherPlaylist) {
+        const second = other.data.toString()
+        if (observedRendition(text, source.url, source.otherPlaylist)) segments = parsePlaylist(second, source.otherPlaylist)
+        else if (observedRendition(second, source.otherPlaylist, source.url)) segments = parsePlaylist(text, source.url)
+        else throw Error('Ambiguous playlists')
+      } else segments = parsePlaylist(text, source.url)
+      initialization = segments[0].initialization
+    }
+  } catch { throw new MediaFailure('read', '分片清单不唯一、受保护或格式暂不支持') }
+  if (Math.abs(segments.at(-1)!.end * 1000 - input.durationMs) > 200) throw new MediaFailure('aligned', '音轨时长与当前视频不一致')
   const selected = segments.filter(s => s.end * 1000 > startMs && s.start * 1000 < endMs)
-  if (!selected.length || selected.length > 8) throw Error('Invalid segment window')
-  let bytes = manifest.data.length
+  if (!selected.length || selected.length > 8) throw new MediaFailure('read', '当前时间段的媒体分片超出预读范围')
+  let bytes = manifest.data.length + (other?.data.length ?? 0)
   const parts = []
-  if (dash) {
-    const init = await readBounded(dash.initialization, 512 * 1024, signal)
+  if (initialization) {
+    const init = await readBounded(initialization, 512 * 1024, signal)
     bytes += init.data.length
     parts.push(init.data)
   }
@@ -154,7 +206,9 @@ export async function readWindow(source: Source, input: SpeechInput, cancel: Abo
   }
   // The demuxer rebases the first PTS. EXTINF locates that fragment on the playback clock.
   const offset = Math.max(0, startMs / 1000 - selected[0].start)
-  const demux = dash ? ['-f', 'mov', '-enable_drefs', '0'] : ['-f', 'mpegts']
-  const pcm = await decode(['-protocol_whitelist', 'pipe', ...demux, '-i', 'pipe:0', '-ss', String(offset)], duration, signal, Buffer.concat(parts))
-  return { pcm, startMs, bytes }
+  const demux = initialization ? ['-f', 'mov', '-enable_drefs', '0'] : ['-f', 'mpegts']
+  try {
+    const pcm = await decode(['-protocol_whitelist', 'pipe', ...demux, '-i', 'pipe:0', '-ss', String(offset)], duration, signal, Buffer.concat(parts))
+    return { pcm, startMs, bytes }
+  } catch { throw new MediaFailure('decoded', '已取得分片，无法解码该区间的音频') }
 }

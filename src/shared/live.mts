@@ -64,6 +64,13 @@ export function utterances() {
   }
 }
 
+// Ignore brief interjections and sound labels when establishing the language of a conversation.
+export function spokenLanguage(language: string, text: string) {
+  if (language === 'ja' && (text.match(/[ぁ-ヺ]/gu)?.length ?? 0) >= 3) return 'ja'
+  if (language === 'ko' && (text.match(/[가-힣]/gu)?.length ?? 0) >= 4) return 'ko'
+  if (language === 'en' && (text.replace(/\([^)]*\)|\[[^\]]*\]/g, '').match(/[a-z]{2,}/gi)?.length ?? 0) >= 4) return 'en'
+}
+
 export function trimOverlap(previous: string, next: string) {
   const normalize = (s: string) => s.toLowerCase().replace(/[\p{P}\s]+$/gu, '')
   const left = normalize(previous)

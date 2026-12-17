@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { dashAudio } from '../src/shared/dash.mts'
-import { observedMedia, matchesAudio } from '../src/shared/media.mts'
+import { observedMedia, matchesAudio, matchMedia } from '../src/shared/media.mts'
 import { parseSubtitles } from '../src/shared/subtitle-file.mts'
 
 import { allowedMediaOrigin, setMediaTestOrigin, mediaRequest } from '../src/main/media-request.mts'
@@ -24,9 +24,33 @@ const origin = 'https://media.example'
 test('offers require observed same-origin, public typed media', () => {
   const offer = path => observedMedia(origin,path,206,'media','video/mp4',1000)
   assert.equal(offer(origin+'/play')?.kind,'mixed')
-  for (const url of ['https://user@media.example/a.mp4',origin+'/a?token=a','https://other.example/clip.mp4','file:///clip.mp4']) assert.equal(offer(url),undefined)
+  for (const url of ['https://user@media.example/a.mp4',origin+'/a?token=a','http://other.example/clip.mp4','file:///clip.mp4']) assert.equal(offer(url),undefined)
   assert.equal(observedMedia(origin,origin+'/audio.mpd',200,'xhr','text/html',0),undefined)
   assert.equal(observedMedia(origin,origin+'/audio.m3u8',200,'xhr','application/vnd.apple.mpegurl',0).kind,'hls')
+})
+
+test('direct CDN media requires an exact current source, alternate tracks remain same-origin', () => {
+  const cdn = 'https://video.example/a.mp4?v=2'
+  const clip = observedMedia(origin,cdn,200,'media','video/mp4',NaN)
+  assert.equal(clip.kind,'mixed')
+  assert.equal(observedMedia(origin,cdn,206,'xhr','video/mp4',1024),undefined)
+  assert.equal(observedMedia(origin,'https://video.example/a.m4a',206,'xhr','audio/mp4',1024),undefined)
+  const observed = new Map([[cdn,clip],[origin+'/preview.mp4',{kind:'mixed',url:origin+'/preview.mp4'}]])
+  assert.equal(matchMedia(origin,cdn,observed),clip)
+  assert.equal(matchMedia(origin,cdn+'0',observed),undefined)
+  for (const key of ['a','b']) observed.set(key,{kind:'audio',url:origin+'/'+key+'.m4a'})
+  assert.equal(matchMedia(origin,'blob:'+origin+'/123',observed),undefined)
+})
+
+test('only explicitly public CDN playlists are eligible for verification', () => {
+  const master='https://cdn.example/master.m3u8', child='https://cdn.example/stream.m3u8?v=1'
+  const read = (url, allow) => observedMedia(origin,url,200,'xhr','audio/x-mpegurl',0,allow)
+  assert.equal(read(master,false),undefined)
+  assert.equal(read(master+'?token=s',true),undefined)
+  const seen = new Map([master,child].map(url=>[url,read(url,true)]))
+  assert.equal(matchMedia(origin,'blob:'+origin+'/video',seen).otherPlaylist,child)
+  seen.set('extra',read('https://cdn.example/second.m3u8',true))
+  assert.equal(matchMedia(origin,'blob:'+origin+'/video',seen),undefined)
 })
 
 test('alignment rejects quiet, unrelated and shifted tracks', () => {

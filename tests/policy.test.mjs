@@ -14,6 +14,10 @@ test('address bar accepts bare hosts; page navigation needs an explicit web URL'
 
 test('untrusted payloads must match the browser or media contract', () => {
   assert.ok(isCommand({ action: 'close', id: 2 }))
+  for (const action of ['browser', 'cancelWorkflow', 'runWorkflow']) assert.ok(isCommand({ action }))
+  assert.ok(isCommand({ action: 'launch', task: 'comfy', language: 'ja' }))
+  for (const language of ['fr', null, 1, ['ko']]) assert.ok(!isCommand({ action: 'launch', task: 'comfy', language }))
+  assert.ok(!isCommand({ action: 'launch', task: 'unknown' }))
   for (const obj of [null, {}, { action: 'read' }, { action: 'open', url: 42 }, { action: 'select', id: '1' }]) assert.ok(!isCommand(obj))
   const media = { seconds: 5, duration: null, playing: true, rate: 1, tracks: 0 }
   assert.ok(isMedia(media) && isMedia(null))

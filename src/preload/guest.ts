@@ -1,6 +1,8 @@
+import './site-login'
 import { ipcRenderer } from 'electron'
 import type { Media } from '../shared/browser'
-import { connectSubtitles, subtitleTracks, syncSubtitles } from './captions'
+import { connectSubtitles, liveVideo, subtitleTracks, syncSubtitles } from './captions'
+import { mediaIdentity } from './page-captions'
 import { controlledVideo } from './player'
 
 ipcRenderer.on('guest:exit-fullscreen', () => {
@@ -16,8 +18,25 @@ ipcRenderer.on('guest:clip-seek', (_event, startMs: number) => {
 const observed = new WeakSet<Document>()
 const visible = (node: Element) => node.checkVisibility({ visibilityProperty: true, opacityProperty: true })
 
+// Some players pause synchronously when a click transfers focus to the toolbar.
+let interrupted: { video: HTMLVideoElement; src: string; identity: string; until: number } | undefined
+window.addEventListener('blur', event => {
+  if (event.target !== window || !event.isTrusted || controlledVideo() || location.protocol === 'hc-video:') return
+  interrupted = undefined
+  const video = primaryVideo()
+  if (!video || video.paused || video.ended || !video.currentSrc || video.srcObject) return
+  const snapshot = interrupted = { video, src: video.currentSrc, identity: mediaIdentity(video), until: performance.now() + 600 }
+  const cancel = () => { if (interrupted === snapshot) interrupted = undefined }
+  const events = new AbortController()
+  for (const name of ['play', 'emptied', 'seeking']) video.addEventListener(name, cancel, { signal: events.signal })
+  for (const name of ['pointerdown', 'keydown', 'pagehide']) window.addEventListener(name, cancel, { capture: true, signal: events.signal })
+  setTimeout(() => { if (!video.paused) cancel() }, 0)
+  setTimeout(() => { events.abort(); cancel() }, 600)
+}, true)
+
 // The top-level isolated preload can inspect same-origin children without enabling Node in frames.
 function primaryVideo() {
+  const preferred = liveVideo() ?? interrupted?.video
   let best: HTMLVideoElement | undefined
   let bestScore = 0
   const area = innerWidth * innerHeight
@@ -34,7 +53,8 @@ function primaryVideo() {
         if (child && depth < 3) scan(child, x-r.left, y-r.top, endX-r.left, endY-r.top, depth+1)
       } else if (el.localName === 'video') {
         const video = el as HTMLVideoElement
-        const score = (endX-x)*(endY-y) + (video.paused ? 0 : area)
+        // A playing thumbnail must not replace the visible main player during a live pause.
+        const score = (endX-x)*(endY-y) + (video.paused && video !== preferred ? 0 : area)
         if (score > bestScore) { best = video; bestScore = score }
       }
     }
@@ -44,8 +64,15 @@ function primaryVideo() {
 }
 
 let previous = ''
-function report() {
+function report(fromToolbar = false) {
   const video = controlledVideo() ?? primaryVideo()
+  if (fromToolbar && interrupted) {
+    const snapshot = interrupted
+    interrupted = undefined
+    if (video === snapshot.video && video.paused && !video.ended && !video.seeking && !video.srcObject &&
+      video.currentSrc === snapshot.src && mediaIdentity(video) === snapshot.identity && !snapshot.identity.endsWith(':ad') &&
+      document.hasFocus() && !document.hidden && performance.now() < snapshot.until) void video.play().catch(() => {})
+  }
   syncSubtitles(video)
   const media: Media | null = video ? {
     playing: !video.paused && !video.ended,
@@ -70,15 +97,16 @@ function schedule() {
 function observe(doc: Document) {
   if (observed.has(doc) || !doc.defaultView) return
   observed.add(doc)
-  for (const name of ['play', 'playing', 'waiting', 'pause', 'seeked', 'ratechange', 'loadedmetadata', 'emptied', 'ended', 'timeupdate', 'scroll', 'resize', 'pageshow']) {
+  for (const name of ['play', 'playing', 'waiting', 'pause', 'seeked', 'ratechange', 'loadedmetadata', 'durationchange', 'emptied', 'ended', 'timeupdate', 'scroll', 'resize', 'pageshow']) {
     doc.defaultView.addEventListener(name, schedule, { capture: true, passive: true })
   }
-  doc.addEventListener('load', event => { if ((event.target as Element)?.localName === 'iframe') schedule() }, true)
+  doc.addEventListener('load', event => { if (['iframe', 'track'].includes((event.target as Element)?.localName)) schedule() }, true)
   const observer = new MutationObserver(records => {
-    if (records.some(r => [...r.addedNodes, ...r.removedNodes].some(node =>
+    if (records.some(r => r.attributeName === 'controlslist' || (r.target.nodeType === 1 &&
+      (r.target as Element).closest('.ytp-caption-window-container,.plyr__captions,.vjs-text-track-display,[target-id="engagement-panel-searchable-transcript"]')) || [...r.addedNodes, ...r.removedNodes].some(node =>
       node.nodeType === 1 && ((node as Element).matches('video,track,iframe') || (node as Element).querySelector('video,track,iframe'))))) schedule()
   })
-  observer.observe(doc, { childList: true, subtree: true })
+  observer.observe(doc, { childList: true, subtree: true, attributeFilter: ['controlslist'] })
 }
 window.addEventListener('DOMContentLoaded', () => {
   connectSubtitles(report)

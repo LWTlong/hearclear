@@ -7,6 +7,7 @@ const data = ref<Settings>()
 const key = ref('')
 const webBytes = ref<number>()
 const message = ref('')
+defineProps<{ locked: boolean }>()
 const busy = ref(false)
 const previous = ref<Rule[]>()
 const incoming = ref<Rule[]>()
@@ -23,7 +24,7 @@ async function run(action: () => Promise<void>) {
     message.value = /Service 40[13]/.test(reason) ? '身份验证失败，请检查密钥和模型权限。'
       : /Service 429/.test(reason) ? '服务请求受限，请检查配额或稍后重试。'
       : /Invalid endpoint|Missing service/.test(reason) ? '请填写 HTTPS 服务地址和模型 ID。本机服务也可用 HTTP。'
-      : /Export active/.test(reason) ? '请在导出结束后再保存设置。'
+      : /Local job active/.test(reason) ? '请在整片翻译或导出结束后再保存设置。'
       : /Invalid model/.test(reason) ? '模型大小或校验值不符，请选择对应量化版本的原始文件。'
       : /EEXIST/.test(reason) ? '文件已存在，请换一个导出文件名。'
       : /Invalid glossary|Invalid version/.test(reason) ? '请检查术语文件版本、原文、译法和重复词条。'
@@ -78,9 +79,9 @@ function exportFile() { void run(async () => {
 <template>
   <main class="preferences">
     <div v-if="data" class="sheet">
-      <div class="heading"><h2>翻译设置</h2><span>保存后结束当前翻译，视频继续播放</span>
-        <button :disabled="busy" @click="save(true)">保存并测试短句</button>
-        <button class="primary" :disabled="busy" @click="save(false)">保存设置</button>
+      <div class="heading"><h2>翻译设置</h2><span>{{ locked ? '请在整片翻译或导出结束后保存' : '保存后结束当前翻译，视频继续播放' }}</span>
+        <button :disabled="busy || locked" @click="save(true)">保存并测试短句</button>
+        <button class="primary" :disabled="busy || locked" @click="save(false)">保存设置</button>
       </div>
       <p v-if="message || busy" role="status">{{ busy ? '处理中…' : message }}</p>
       <h3>模型与服务</h3>

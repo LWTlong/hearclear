@@ -43,6 +43,7 @@ try {
     return view.webContents.executeJavaScript(code, true)
   }, script)
   async function visit(url) {
+    if (!await field.isVisible()) await button('网页浏览').click()
     await field.fill(url)
     await field.press('Enter')
   }
@@ -230,10 +231,46 @@ try {
   }
   if (process.argv.includes('--live') && !speech) {
     assert.equal(await guest('document.querySelector("video").textTracks.length'), 0)
-    await button('识别当前声音').click()
+    await button('停止翻译').click()
+    // Playwright normally keeps the guest focused even when the toolbar receives focus.
+    const currentUrl = await field.inputValue()
+    const page = app.context().pages().find(p => p.url() === currentUrl)
+    const cdp = await app.context().newCDPSession(page)
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.focus()
+      win.contentView.children.find(v => v.getVisible()).webContents.focus()
+    })
+    await guest(`(async v => {
+      window.blurPauses = 0
+      window.onblur = () => { if (!v.paused) { v.pause(); window.blurPauses++ } }
+      await v.play()
+    })(document.querySelector('video'))`)
+    for (const [i, name] of ['翻译字幕', '识别当前声音'].entries()) {
+      await button(name).waitFor()
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.focus())
+      const time = await guest('document.querySelector("video").currentTime')
+      await button(name).click()
+      await page.waitForFunction(t => document.querySelector('video').currentTime > t + 0.25, time, {timeout:3000})
+      assert.equal(await guest('window.blurPauses'), i + 1)
+    }
+    await guest(`window.onblur = null; document.querySelector('video').pause()`)
     await status.filter({ hasText: '已暂停采集' }).waitFor()
+    await cdp.detach()
+    await guest('document.querySelector("video").currentTime = 0')
+    console.log('PASS: translation and live capture restored playback after toolbar blur')
+    await shell.evaluate(() => window.browser.send({action:'subtitles',mode:'original'}))
+    await button('读字幕').waitFor()
+    assert.equal(await button('读字幕').isDisabled(), true)
+    await button('识别当前声音').waitFor()
+    await button('识别当前声音').click()
+    await status.filter({ hasText: '播放后自动继续' }).waitFor()
+    assert.equal(await button('等待播放').isDisabled(), true)
+    assert.equal(await guest('document.querySelector("video").paused'), true)
     await guest('document.querySelector("video").play()')
     await status.filter({ hasText: '字幕可能滞后' }).waitFor()
+    assert.equal(await button('实时识别').isDisabled(), true)
     const result = await guest(`(async () => {
       const v = document.querySelector('video')
       const start = performance.now()
@@ -247,6 +284,33 @@ try {
     assert.match(result?.text ?? '', /short lesson|Amazon S3/i)
     assert.match(result.text, /\p{Script=Han}/u)
     assert.equal(result.muted, false)
+    for (const preview of [false, true]) {
+      const pausedAt = await guest(`(async v => {
+        v.pause()
+        if (${preview}) {
+          const p = document.createElement('video')
+          p.id = 'preview'; p.muted = true; p.src = v.currentSrc
+          p.style.cssText = 'position:fixed;top:0;left:0;width:120px;height:70px'
+          document.body.append(p)
+          await p.play()
+        }
+        return v.currentTime
+      })(document.querySelector('video'))`)
+      await status.filter({ hasText: '已暂停采集' }).waitFor()
+      await shell.waitForTimeout(400)
+      assert.deepEqual(await guest(`(v => [v.paused,v.textTracks[0]?.activeCues.length])(document.querySelector('video'))`), [true, 1])
+      await guest('document.querySelector("video").play()')
+      const resumed = await page.waitForFunction(time => {
+        const v = document.querySelector('video')
+        const track = v.textTracks[0], cue = track?.activeCues?.[0]
+        return track?.mode === 'showing' && cue && cue.startTime >= time - 0.1 && /[a-z]/i.test(cue.text.split('\n')[0]) &&
+          /\p{Script=Han}/u.test(cue.text) && {start:cue.startTime, visible:v.currentTime, text:cue.text}
+      }, pausedAt, {timeout:14000})
+      const next = await resumed.jsonValue()
+      assert.notEqual(next.text, result.text)
+      console.log('LIVE resumed', { preview, pausedAt, start:next.start, visible:next.visible })
+      if (preview) await guest('document.querySelector("#preview").remove()')
+    }
     if (process.argv.includes('--latency')) {
       const reference = JSON.parse(await readFile(join(fixtures, 'reference/a.json'), 'utf8'))
       const ends = reference.cues.map(row => row.approxSpeechEndMs / 1000)
@@ -287,6 +351,8 @@ try {
     }
     await guest('document.querySelector("video").pause()')
     await status.filter({ hasText: '已暂停采集' }).waitFor()
+    await guest('document.querySelector("video").currentTime = 1')
+    await status.filter({ hasText: '0:01' }).waitFor()
     assert.equal(await guest('document.querySelector("video").textTracks[0].cues.length'), 0)
     await guest(`(async () => {
       const v = document.querySelector('video'), canvas = document.createElement('canvas')

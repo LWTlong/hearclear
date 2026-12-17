@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
-import { mediaIdentity, playerCaption } from './page-captions'
+import { mediaIdentity, playerCaption, youtubeTranscript } from './page-captions'
 import { captureVideo } from './live'
+import { customPlayer, videoOverlay } from './video-overlay'
 import { trimOverlap } from '../shared/live.mjs'
 import { controlledVideo, openPlayer, returnToPage } from './player'
 import type { SubtitleMode, SubtitleStatus } from '../shared/browser'
@@ -19,6 +20,9 @@ let changedAt = 0
 let captionStart = 0
 let settle: ReturnType<typeof setTimeout> | undefined
 let source: TextTrack | undefined
+let timeline: { cues: VTTCue[]; language: string; owner?: TextTrack } | undefined
+let enabledCC: HTMLButtonElement | undefined
+let prepared: Segment[] | undefined
 let parallel: TextTrack | undefined
 let parallelElement: HTMLTrackElement | undefined
 let sourceElement: HTMLTrackElement | undefined
@@ -30,6 +34,8 @@ function outputTrack() {
   if (video) return fallback.get(video)
 }
 let status: SubtitleStatus | undefined
+let offeredSrc = ''
+let futureLines = 0
 let deadline: ReturnType<typeof setTimeout> | undefined
 let busy = false
 let failed = false
@@ -44,6 +50,15 @@ let listening = false
 let live = false
 let inline = false
 let verifying = false
+let reloading: AbortController | undefined
+let restorePreload: (() => void) | undefined
+
+function stopBuffer() {
+  reloading?.abort()
+  reloading = undefined
+  restorePreload?.()
+  restorePreload = undefined
+}
 let stopCapture: (() => void) | undefined
 let liveCue: VTTCue | undefined
 
@@ -51,11 +66,22 @@ function reportRows(rows: Segment[]) {
   for (let i = 0; i < rows.length; i += 40) ipcRenderer.send('guest:lines', session, generation, rows.slice(i, i + 40))
 }
 
-function endCapture() {
+let overlay: ReturnType<typeof videoOverlay> | undefined
+function closeOverlay() {
+  overlay?.close()
+  overlay = undefined
+}
+
+function endCapture(keepCaption = false) {
   stopCapture?.()
   stopCapture = undefined
+  if (keepCaption) return
   liveCue?.track?.removeCue(liveCue)
   liveCue = undefined
+}
+
+export function liveVideo() {
+  return live && video?.currentSrc === mediaUrl && mediaIdentity(video) === contentId ? video : undefined
 }
 
 function liveSpeech(element: HTMLVideoElement, track: TextTrack) {
@@ -65,7 +91,9 @@ function liveSpeech(element: HTMLVideoElement, track: TextTrack) {
   const revision = generation
   function restricted() {
     if (revision !== generation) return
-    invalidate()
+    invalidate(element.paused && !element.seeking && !element.ended)
+    // The captured track may mute before the player's pause or waiting event arrives.
+    if (element.paused || element.seeking || element.readyState < 3) { notify('awaitingAudio'); return }
     live = false
     notify('restricted')
   }
@@ -96,6 +124,7 @@ function liveSpeech(element: HTMLVideoElement, track: TextTrack) {
       if (cue === liveCue && !expired(row.endMs / 1000)) {
         cue.endTime = Math.max(cue.endTime, element.currentTime + 1.6 * rate)
         cue.text = translated(row.text, zh)
+        overlay?.draw()
       }
     }
     translating = false
@@ -168,15 +197,18 @@ export function subtitleTracks(element: HTMLVideoElement) {
   return Array.from(element.textTracks).filter(t => t !== output?.track && t !== fallback.get(element) && ['subtitles', 'captions'].includes(t.kind))
 }
 
-function notify(next: SubtitleStatus) {
-  if (status === next || mode === 'off') return
+function notify(next: SubtitleStatus, ahead = 0) {
+  const src = next === 'missing' && video && !source?.cues?.length && permitsRead(video) ? mediaUrl : ''
+  if (mode === 'off' || (status === next && src === offeredSrc && futureLines === ahead)) return
   status = next
-  const offer = next === 'missing' && video && !source && permitsRead(video)
-  ipcRenderer.send('guest:status', session, next, offer ? mediaUrl : '')
+  offeredSrc = src
+  futureLines = ahead
+  ipcRenderer.send('guest:status', session, next, src, ahead)
 }
 
-function invalidate() {
+function invalidate(keepCaption = false) {
   clearTimeout(settle)
+  settle = undefined
   displayed = ''
   if (verifying) {
     verifying = false
@@ -184,7 +216,8 @@ function invalidate() {
     notify('missing')
   }
   generation++
-  endCapture()
+  endCapture(keepCaption)
+  if (!keepCaption) closeOverlay()
   busy = false
   filling = true
   lastAhead = -1
@@ -196,15 +229,29 @@ function invalidate() {
 }
 
 function playbackEvent(event: Event) {
-  if (event.target !== video) return
+  if (event.target !== video || reloading) return
   if (event.type === 'play' || event.type === 'seeking') demoPlay = false
   if (event.type === 'emptied') detach()
   else if (event.type === 'play') releasePlayback(false)
-  else if (event.type === 'seeking' || live || verifying) invalidate()
+  else if (event.type === 'seeking' || live || verifying) {
+    invalidate(live && event.type === 'pause' && !!video && !video.seeking && !video.ended)
+  }
 }
 const playbackEvents = ['play', 'pause', 'ratechange', 'waiting', 'seeking', 'emptied']
 
+function clearSourceTracks() {
+  parallel?.removeEventListener('cuechange', refreshSource)
+  parallelElement?.removeEventListener('load', refreshSource)
+  parallel = undefined
+  parallelElement = undefined
+  source?.removeEventListener('cuechange', refreshSource)
+  sourceElement?.removeEventListener('load', refreshSource)
+  sourceElement = undefined
+  source = undefined
+}
+
 function detach() {
+  stopBuffer()
   demoPlay = false
   for (const name of playbackEvents) video?.removeEventListener(name, playbackEvent)
   releasePlayback(false)
@@ -215,14 +262,10 @@ function detach() {
   deadline = undefined
   invalidate()
   if (session) ipcRenderer.send('guest:source', session, generation)
-  parallel?.removeEventListener('cuechange', refreshSource)
-  parallelElement?.removeEventListener('load', refreshSource)
-  parallel = undefined
-  parallelElement = undefined
-  source?.removeEventListener('cuechange', refreshSource)
-  sourceElement?.removeEventListener('load', refreshSource)
-  sourceElement = undefined
-  source = undefined
+  timeline = undefined
+  if (enabledCC?.isConnected && enabledCC.getAttribute('aria-pressed') === 'true' && mediaIdentity(video) === contentId) enabledCC.click()
+  enabledCC = undefined
+  clearSourceTracks()
   const alternate = video && fallback.get(video)
   if (alternate) alternate.mode = 'disabled'
   if (output) {
@@ -252,7 +295,7 @@ function translated(text: string, zh: string) {
 async function request(text: string) {
   const revision = generation
   busy = true
-  const result: unknown = await ipcRenderer.invoke('guest:translate', session, revision, text, source?.language.split('-')[0] || language).catch(() => null)
+  const result: unknown = await ipcRenderer.invoke('guest:translate', session, revision, text, (timeline?.language ?? source?.language)?.split('-')[0] || language).catch(() => null)
   if (generation !== revision) return
   busy = false
   if (typeof result !== 'string' || !result) {
@@ -270,6 +313,7 @@ async function request(text: string) {
     }
   }
   fill()
+  overlay?.draw()
 }
 
 function trackRow(cue: VTTCue, text: string, zh: string): Segment {
@@ -306,8 +350,10 @@ function fillPair(zh: TextTrack, original: TextTrack, target: TextTrack, now: nu
 
 function fill() {
   const target = outputTrack()
-  if (!video || !source?.cues || !target || video.seeking || mode !== 'bilingual') return
-  const window = windowCues(source.cues, source.activeCues, video.currentTime)
+  const chinese = /^zh($|-)/i.test(timeline?.language ?? '')
+  const cues = timeline?.cues ?? source?.cues
+  if (!video || !cues || !target || video.seeking || mode !== 'bilingual') return
+  const window = windowCues<TextTrackCue>(cues, timeline?.cues ?? source?.activeCues ?? null, video.currentTime)
   for (const [original, row] of lines) {
     if (!window.has(original)) {
       row.cue.track?.removeCue(row.cue)
@@ -317,29 +363,32 @@ function fill() {
   const added: Segment[] = []
   let first = true
   let ready = false
+  let ahead = 0
   for (const original of window) {
     if (!isVtt(original) || !Number.isFinite(original.endTime) || original.endTime <= original.startTime) continue
     let row = lines.get(original)
     if (!row) {
       const text = original.getCueAsHTML().textContent?.trim() ?? ''
       if (!text) continue
-      const zh = cache.get(text)
-      const cue = new VTTCue(original.startTime, original.endTime, zh ? translated(text, zh) : escapeCue(text))
+      const zh = chinese ? text : prepared?.[Number(original.id) - 1]?.zh ?? cache.get(text)
+      const cue = new VTTCue(original.startTime, original.endTime, zh && !chinese ? translated(text, zh) : escapeCue(text))
       target.addCue(cue)
       row = { cue, text }
       lines.set(original, row)
       if (text.length <= maxSourceLength) added.push(trackRow(cue, text, zh ?? ''))
     }
-    const hit = cache.has(row.text)
+    const hit = chinese || !!prepared?.[Number(original.id) - 1]?.zh || cache.has(row.text)
+    if (hit && row.cue.startTime > video.currentTime) ahead++
     if (first) { ready = hit; first = false }
     if (!hit && !busy && !failed && row.text.length <= maxSourceLength) void request(row.text)
   }
   reportRows(added)
   if (ready || failed || !busy) releasePlayback(true)
-  notify(failed ? 'failed' : ready ? 'ready' : busy ? 'translating' : lines.size ? 'failed' : 'waiting')
+  notify(failed ? 'failed' : ready ? 'ready' : busy ? 'translating' : lines.size ? 'failed' : 'waiting', ahead)
 }
 
 function cancelInline() {
+  stopBuffer()
   inline = verifying = listening = false
   releasePlayback(true)
   blocks.clear()
@@ -355,10 +404,19 @@ async function listen(startMs: number, durationMs: number) {
   const revision = generation
   busy = true
   const alternate = document.querySelector<HTMLLinkElement>('link[rel="alternate"][type="audio/mp4"], link[rel="alternate"][type="application/vnd.apple.mpegurl"]')?.href ?? ''
-  const block: SpeechBlock | null = await ipcRenderer.invoke('guest:listen', session, revision, {
+  const block: SpeechBlock | 'waiting' | null = await ipcRenderer.invoke('guest:listen', session, revision, {
     src: mediaUrl, alternate, startMs, durationMs, language
   }).catch(() => null)
   if (generation !== revision) return
+  if (block === 'waiting') {
+    // The player may buffer less than our 45-second target. Keep completed captions at the edge.
+    setTimeout(() => {
+      if (generation !== revision) return
+      busy = false
+      if (!video?.paused) refreshSource()
+    }, 1000)
+    return
+  }
   busy = false
   if (!block) {
     if (inline) return cancelInline()
@@ -421,7 +479,8 @@ function fillSpeech(element: HTMLVideoElement, track: TextTrack) {
     ipcRenderer.send('guest:ahead', session, generation, backend, ahead)
   }
   if (next !== null && blocks.has(next)) { notify('failed'); return }
-  notify(failed ? 'speechError' : !current ? 'listening' : current.segments.length ? 'ready' : 'silence')
+  const future = visible.filter(s => s.zh && s.startMs > now && s.startMs < now + ahead * 1000).length
+  notify(failed ? 'speechError' : !current ? 'listening' : current.segments.length ? 'ready' : 'silence', future)
   if (next !== null && !busy && !failed) void listen(next, duration)
 }
 
@@ -434,33 +493,40 @@ async function translatePlayerLine(element: HTMLVideoElement, target: TextTrack,
   displayed = text
   changedAt = performance.now()
   captionStart = element.currentTime
-  liveCue?.track?.removeCue(liveCue)
-  liveCue = undefined
   const revision = generation
-  clearTimeout(settle)
-  // Only send a settled line. A player may repaint its auto-captions on every word.
+  if (settle) return
+  // Rolling captions keep growing. Sample the latest words without restarting the timer on every repaint.
   settle = setTimeout(async () => {
-    if (revision !== generation || !fromPlayer || playerCaption(element) !== text || mode !== 'bilingual') return
+    settle = undefined
+    if (revision !== generation || !fromPlayer || mode !== 'bilingual') return
+    const line = playerCaption(element)
+    if (!line) { displayed = ''; return }
+    displayed = line
     busy = true
-    const zh = cache.get(text) ?? await ipcRenderer.invoke('guest:translate', session, revision, text, language).catch(() => null)
+    const zh = cache.get(line) ?? await ipcRenderer.invoke('guest:translate', session, revision, line, language).catch(() => null)
     if (revision !== generation || !fromPlayer) return
     busy = false
     if (!zh) { failed = true; notify('failed'); return }
     if (cache.size >= 1000) cache.delete(cache.keys().next().value!)
-    cache.set(text, zh)
-    if (playerCaption(element) !== text || element.currentSrc !== mediaUrl) { refreshSource(); return }
-    const until = Math.max(captionStart + 0.5, element.currentTime + 3 * element.playbackRate)
-    liveCue = new VTTCue(captionStart, until, escapeCue(zh))
-    liveCue.line = -5
-    target.addCue(liveCue)
-    reportRows([trackRow(liveCue, text, zh)])
+    cache.set(line, zh)
+    if (element.currentSrc !== mediaUrl) return
+    const visible = playerCaption(element)
+    if (visible.includes(line)) {
+      liveCue?.track?.removeCue(liveCue)
+      const until = Math.max(captionStart + 0.5, element.currentTime + 3 * element.playbackRate)
+      liveCue = new VTTCue(captionStart, until, escapeCue(zh))
+      liveCue.line = -5
+      target.addCue(liveCue)
+      reportRows([trackRow(liveCue, line, zh)])
+    }
+    if (visible !== line) refreshSource()
   }, 260)
 }
 
 export function syncSubtitles(element: HTMLVideoElement | undefined) {
-  if (mode === 'off') return
+  if (mode === 'off' || reloading) return
   const identity = mediaIdentity(element)
-  if (identity !== contentId || element !== video || mediaUrl !== (element?.currentSrc ?? '') || (source && video && !subtitleTracks(video).includes(source))) {
+  if (identity !== contentId || element !== video || mediaUrl !== (element?.currentSrc ?? '') || (!live && source && video && !subtitleTracks(video).includes(source))) {
     detach()
     contentId = identity
     video = element
@@ -470,11 +536,16 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
   if (!video || video.seeking || identity.endsWith(':ad')) return
   if ((inline || verifying) && !permitsRead(video)) return cancelInline()
   const tracks = subtitleTracks(video)
-  if (!source) {
-    const chinese = tracks.find(track => /^zh($|-)/i.test(track.language))
-    const other = tracks.find(track => !/^zh($|-)/i.test(track.language) && track.mode === 'showing') ??
-      tracks.find(track => track.language.split('-')[0] === language) ?? tracks.find(track => !/^zh($|-)/i.test(track.language))
-    source = (mode === 'bilingual' ? chinese : undefined) ?? other ?? tracks[0]
+  if (!source || !tracks.includes(source) || !source.cues?.length) {
+    const readable = tracks.filter(track => track.cues?.length)
+    const choices = readable.length ? readable : tracks
+    const chinese = choices.find(track => /^zh($|-)/i.test(track.language))
+    const other = choices.find(track => !/^zh($|-)/i.test(track.language) && track.mode === 'showing') ??
+      choices.find(track => track.language.split('-')[0] === language) ?? choices.find(track => !/^zh($|-)/i.test(track.language)) ??
+      tracks.find(track => !/^zh($|-)/i.test(track.language))
+    const preferred = (mode === 'bilingual' ? chinese : undefined) ?? other ?? choices[0]
+    if (source !== preferred) clearSourceTracks()
+    source = preferred
     if (source && source === chinese && other) {
       parallel = other
       parallelElement = Array.from(video.querySelectorAll('track')).find(el => el.track === other)
@@ -486,18 +557,43 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
     sourceElement?.addEventListener('load', refreshSource)
     source?.addEventListener('cuechange', refreshSource)
   }
-  if (source && source.mode === 'disabled') setMode(source, 'hidden')
-  const caption = !source?.cues?.length && !listening && !live && !verifying && mode === 'bilingual' ? playerCaption(video) : ''
-  if (source?.cues?.length) {
+  if (source && source.mode === 'disabled') {
+    // Some MSE players fetch subtitle segments only when their empty track is selected.
+    const lazy = sourceElement && !sourceElement.src && mediaUrl.startsWith('blob:') && !modes.has(source) && !live && !listening && !verifying
+    setMode(source, lazy ? 'showing' : 'hidden')
+  }
+  // Some players disable the selected track again when we hide its native rendering.
+  if (source?.cues?.length && sourceElement && !sourceElement.src && mediaUrl.startsWith('blob:') &&
+    source.cues.length <= 2000 && mode === 'bilingual' && !/^zh($|-)/i.test(source.language) &&
+    (!timeline || (timeline.owner === source && timeline.cues.length !== source.cues.length))) {
+    timeline = { cues: Array.from(source.cues).filter(isVtt), language: source.language, owner: source }
+  }
+  if (contentId && !timeline && !source?.cues?.length && mode === 'bilingual') {
+    const rows = youtubeTranscript(video, contentId)
+    const duration = video.duration
+    if (rows) {
+      // Transcript rows supply starts only. Stop at the next timestamp and cap gaps during silence.
+      const cues = rows.map(({ start, text }, i) => new VTTCue(start, Math.min(start + 6, rows[i+1]?.start ?? duration), escapeCue(text)))
+      timeline = { cues, language }
+    }
+  }
+  const caption = !timeline && !source?.cues?.length && !listening && !verifying && mode === 'bilingual' ? playerCaption(video) : ''
+  if (timeline || source?.cues?.length) {
     clearTimeout(deadline)
     deadline = undefined
     if (listening || live || verifying || fromPlayer) {
+      if (inline || verifying) ipcRenderer.send('guest:source', session, generation)
+      stopBuffer()
       fromPlayer = verifying = inline = false
       invalidate()
       blocks.clear()
       listening = live = failed = false
     }
   } else if (caption) {
+    if (live) {
+      live = false
+      invalidate()
+    }
     fromPlayer = true
     clearTimeout(deadline)
     deadline = undefined
@@ -517,16 +613,25 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
       notify('waiting')
       if (readable && (controlled || location.protocol === 'hc-video:')) listening = true
       else deadline = setTimeout(() => {
+        if (source?.cues?.length) return refreshSource()
         if (!canRead || !video || !mediaUrl || !Number.isFinite(video.duration)) { notify('missing'); return }
         listening = true
         refreshSource()
       }, 2500)
     }
-    if (!listening) return
+    if (!listening) {
+      // Metadata can arrive after the initial subtitle wait has expired.
+      if (status === 'missing') notify('missing')
+      return
+    }
   }
-  const alreadyChinese = !fromPlayer && !listening && /^zh($|-)/i.test(source?.language ?? '')
+  const alreadyChinese = !timeline && !fromPlayer && !listening && /^zh($|-)/i.test(source?.language ?? '')
   const paired = alreadyChinese && !!parallel?.cues?.length && tracks.includes(parallel)
   const native = !live && !listening && (mode === 'original' || (alreadyChinese && !paired))
+  const custom = !native && (!fromPlayer || !!contentId) && customPlayer(video)
+  if (custom && !output && !fallback.has(video)) {
+    fallback.set(video, video.addTextTrack('subtitles', 'HearClear · 双语', 'zh-Hans'))
+  }
   if (!native && !output && !fallback.has(video)) {
     // Chromium clears programmatic cues if an empty <track> fails its initial load.
     const track = document.createElement('track')
@@ -552,6 +657,7 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
     if (track === source) setMode(track, native ? 'showing' : 'hidden')
     else if (track.mode === 'showing') setMode(track, 'hidden')
   }
+  if (!custom || overlay?.track !== target) closeOverlay()
   if (native) {
     if (target) target.mode = 'disabled'
     releasePlayback(true)
@@ -559,7 +665,10 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
     return
   }
   if (!target) return
-  target.mode = 'showing'
+  if (custom) {
+    overlay ??= videoOverlay(video, target, () => !!timeline && !timeline.owner)
+    overlay.draw()
+  } else target.mode = 'showing'
   if (fromPlayer) void translatePlayerLine(video, target, caption)
   else if (paired && source && parallel && !live) fillPair(source, parallel, target, video.currentTime)
   else if (live) liveSpeech(video, target)
@@ -567,10 +676,30 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
   else fill()
 }
 
-export function connectSubtitles(refresh: () => void) {
+export function connectSubtitles(refresh: (fromToolbar?: boolean) => void) {
+  ipcRenderer.on('guest:youtube-cc', (_event, id: number, watch: string) => {
+    if (session !== id || mode !== 'bilingual' || !video || timeline || mediaIdentity(video) !== `${watch}:video` || source?.cues?.length) return
+    const player = video.closest('.html5-video-player')
+    const cc = player?.querySelector<HTMLButtonElement>('button.ytp-subtitles-button[aria-pressed="false"]')
+    if (cc && !cc.disabled && cc.getAttribute('aria-disabled') !== 'true' && cc.checkVisibility()) {
+      enabledCC = cc
+      cc.click()
+    }
+  })
+  ipcRenderer.on('guest:youtube-timeline', (_event, id: number, watch: string, lang: string, rows: Segment[]) => {
+    if (session !== id || mode !== 'bilingual' || !video || video.currentSrc !== mediaUrl || !video.closest('.html5-video-player') ||
+      contentId !== `${watch}:video` || mediaIdentity(video) !== contentId || !Number.isFinite(video.duration) || source?.cues?.length) return
+    const duration = video.duration
+    const cues = rows.filter(row => row.startMs < duration * 1000).map(row =>
+      new VTTCue(row.startMs / 1000, Math.min(duration, row.endMs / 1000), escapeCue(row.text)))
+    if (!cues.length) return
+    timeline = { cues, language: lang }
+    refresh()
+  })
   let imported: HTMLTrackElement | undefined
-  ipcRenderer.on('guest:import', (_event, vtt: string) => {
+  ipcRenderer.on('guest:import', (_event, vtt: string, translatedRows?: Segment[]) => {
     if (location.protocol !== 'hc-video:') return
+    prepared = translatedRows
     if (imported) {
       URL.revokeObjectURL(imported.src)
       imported.remove()
@@ -598,14 +727,55 @@ export function connectSubtitles(refresh: () => void) {
   ipcRenderer.on('guest:player', (_event, id: number, src: string) => {
     if (id !== session) return
     if (!src) return returnToPage(false, !!hold)
-    if (status !== 'missing' || !video || mediaUrl !== src) return ipcRenderer.send('guest:player', id, 'failed')
+    if (status !== 'missing' || !video || !permitsRead(video) || source?.cues?.length || mediaUrl !== src) return ipcRenderer.send('guest:player', id, 'failed')
     openPlayer(video, src, state => {
       ipcRenderer.send('guest:player', id, state)
       if (id === session) refresh()
     })
   })
+  ipcRenderer.on('guest:rebuffer', (_event, id: number, revision: number, src: string) => {
+    if (id !== session || revision !== generation || status !== 'missing' || reloading) return
+    const target = video
+    notify('listening')
+    if (!target || target.ownerDocument !== document || target.currentSrc !== src || mediaUrl !== src ||
+      !permitsRead(target) || source?.cues?.length) return cancelInline()
+    const time = target.currentTime, rate = target.playbackRate, playing = !target.paused
+    const duration = target.duration, preload = target.getAttribute('preload')
+    const controller = reloading = new AbortController()
+    const signal = controller.signal
+    const timeout = setTimeout(() => finish(false), 35000)
+    signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
+    restorePreload = () => {
+      if (target.getAttribute('preload') !== 'auto') return
+      if (preload === null) target.removeAttribute('preload')
+      else target.setAttribute('preload', preload)
+    }
+    function finish(ok: boolean) {
+      if (reloading !== controller || !target) return
+      reloading = undefined
+      controller.abort()
+      if (!ok || !target.isConnected || !permitsRead(target) || target.currentSrc !== src || revision !== generation) return cancelInline()
+      ipcRenderer.send('guest:buffer-loaded', id, revision)
+      inline = listening = true
+      clearTimeout(deadline)
+      refresh()
+    }
+    target.addEventListener('error', () => finish(false), { once: true, signal })
+    target.addEventListener('loadedmetadata', () => {
+      if (target.currentSrc !== src || !permitsRead(target) || Math.abs(target.duration - duration) > 0.2) return finish(false)
+      if (!target.seeking && Math.abs(target.currentTime - time) < 0.05) return finish(true)
+      target.addEventListener('seeked', () => finish(true), { once: true, signal })
+      if (!target.seeking) target.currentTime = time
+    }, { once: true, signal })
+    target.preload = 'auto'
+    target.load()
+    // Set the default playback position even if the user stops translation during loading.
+    target.currentTime = time
+    target.playbackRate = rate
+    if (playing) void target.play().catch(() => {})
+  })
   ipcRenderer.on('guest:inline', async (_event, id: number, revision: number, src: string, check: boolean) => {
-    if (id !== session || revision !== generation || status !== 'missing' || !video || mediaUrl !== src || video.currentSrc !== src) return
+    if (id !== session || revision !== generation || status !== 'missing' || !video || mediaUrl !== src || video.currentSrc !== src || source?.cues?.length) return
     const target = video
     notify('listening')
     if (!permitsRead(target)) return cancelInline()
@@ -638,9 +808,20 @@ export function connectSubtitles(refresh: () => void) {
   })
   ipcRenderer.on('guest:live', (_event, id: number, revision: number) => {
     if (id !== session || revision !== generation || status !== 'missing' || !video || video.currentSrc !== mediaUrl) return
+    mode = 'bilingual'
     live = true
-    notify('live')
-    refresh()
+    notify('awaitingAudio')
+    refresh(true)
+  })
+  ipcRenderer.on('guest:language', (_event, id: number, next: SpeechLanguage) => {
+    if (id !== session || language === next) return
+    language = next
+    if (live || listening) {
+      invalidate()
+      blocks.clear()
+      failed = false
+    }
+    refresh(true)
   })
   ipcRenderer.on('guest:display', (_event, id: number, next: SubtitleMode) => {
     if (id !== session) return
@@ -661,7 +842,7 @@ export function connectSubtitles(refresh: () => void) {
     session = id
     canRead = allowed
     language = lang
-    if (next !== 'off') refresh()
+    if (next !== 'off') refresh(!allowed)
   })
   window.addEventListener('pagehide', () => { detach(); mode = 'off'; session = 0 })
 }

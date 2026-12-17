@@ -86,7 +86,7 @@ export async function exportLocal(file: LocalFile, durationMs: number, language:
   const segments = imported ? cut(imported, options.clips) : await collect(options, durationMs, cache, startMs => recognize({ kind: 'local', file }, {
     startMs, durationMs, language, src: file.url + 'video.mp4', alternate: ''
   }, signal, options.mode !== 'original', raw), (count, total) => report(`准备字幕 ${count}/${total}`))
-  if (imported && options.mode !== 'original') {
+  if (imported && options.mode !== 'original' && segments.some(row => !row.zh)) {
     const cache = new Map<string, string>()
     for (const [index, row] of segments.entries()) {
       signal.throwIfAborted()

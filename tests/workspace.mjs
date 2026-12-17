@@ -90,7 +90,7 @@ try {
       await editor.getByText('9.625 秒').waitFor()
       await page.screenshot({path:'artifacts/evidence/editor.png'})
       await button('新建标签页').click()
-      await page.locator('.selected button:last-child').click()
+      await button('关闭工作台').click()
       await editor.getByText('9.625 秒').waitFor()
       await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(800,500))
       await page.waitForFunction(() => innerWidth <= 820)

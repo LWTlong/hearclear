@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { siteLogins } from './site-logins'
 import { verify } from './runtime'
 import { modelFiles, domains, effectiveRules, endpointUrl, validateRules, type Preferences, type Rule, type Settings } from '../shared/terms.mjs'
 import { configureTranslation } from './translator'
@@ -51,6 +52,7 @@ export function settingsStore(window: BrowserWindow) {
   }
   apply()
   return {
+    logins: siteLogins(db),
     get remoteHost() { return prefs.provider === 'remote' ? new URL(prefs.endpoint).host : undefined },
     get(): Settings { return { ...prefs, defaults, available, hasKey: !!secret } },
     save(input: Preferences, key: string) {

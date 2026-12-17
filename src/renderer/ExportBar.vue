@@ -39,7 +39,7 @@ function save() {
         <label>导出格式<select v-model="format" aria-label="导出格式"><option value="srt">SRT 字幕</option><option value="vtt">WebVTT</option><option value="mp4">硬字幕 MP4</option></select></label>
         <label>导出语言<select v-model="mode" aria-label="导出语言"><option value="bilingual">双语</option><option value="original">原文</option><option value="chinese">中文</option></select></label>
       </div>
-      <p>{{ imported ? `使用外挂字幕 ${imported}` : '从原片识别语音' }}。{{ format === 'mp4' ? '字幕会永久嵌入新视频。' : '仅保存字幕文件。' }}</p>
+      <p>{{ imported ? `使用字幕 ${imported}` : '从原片识别语音' }}。{{ format === 'mp4' ? '字幕会永久嵌入新视频。' : '仅保存字幕文件。' }}</p>
       <section v-for="(clip, i) in clips" :key="i">
         <div class="heading"><strong>片段 {{ i+1 }}</strong><button :disabled="!(ms(clip.start) >= 0 && ms(clip.start) < durationMs)" @click="locate(clip.start)">定位到起点</button></div>
         <div class="fields">

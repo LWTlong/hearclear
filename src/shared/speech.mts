@@ -44,23 +44,41 @@ export function sameSpeech(a: Segment, b: Segment) {
     (left.endsWith(right) || right.startsWith(left)))
 }
 
+// Accept only a master and its one observed rendition, in either arrival order.
+export function observedRendition(master: string, url: string, observed: string) {
+  if (new URL(url).origin !== new URL(observed).origin || !master.trim().startsWith('#EXTM3U') ||
+    /#EXT(?:INF|-X-(?:SESSION-KEY|KEY|MEDIA|CONTENT-STEERING)):/i.test(master)) return false
+  const rows = master.trim().split(/\r?\n/)
+  return rows.some((row, i) => row.startsWith('#EXT-X-STREAM-INF:') && !!rows[i + 1] && new URL(rows[i + 1], url).href === observed)
+}
+
 export function parsePlaylist(text: string, url: string) {
   const rows = text.trim().split(/\r?\n/)
   if (rows.shift() !== '#EXTM3U' || rows.pop() !== '#EXT-X-ENDLIST') throw Error('Expected VOD playlist')
-  const segments: { url: string; start: number; end: number }[] = []
-  let start = 0
+  const segments: { url: string; start: number; end: number; initialization?: string }[] = []
+  const directory = new URL('.', url).href
+  function sibling(path: string) {
+    const resolved = new URL(path, url)
+    if (!resolved.href.startsWith(directory) || /[%\\?#]|(?:^|\/)\.{1,2}\//.test(path) ||
+      !/^(?:[\w-]+\/)*[\w.-]+$/.test(resolved.href.slice(directory.length))) throw Error('Invalid segment path')
+    return resolved.href
+  }
+  let start = 0, initialization: string | undefined
   for (const row of rows) {
-    if (/^#EXT-X-(VERSION|TARGETDURATION|MEDIA-SEQUENCE|PLAYLIST-TYPE):/.test(row)) continue
+    if (!row || row === '#EXT-X-INDEPENDENT-SEGMENTS' || /^#EXT-X-(VERSION|TARGETDURATION|MEDIA-SEQUENCE|PLAYLIST-TYPE|PROGRAM-DATE-TIME|ALLOW-CACHE):/.test(row)) continue
+    const map = row.match(/^#EXT-X-MAP:URI="([^"]+\.(?:mp4|m4s))"$/i)
+    if (map && !initialization && !segments.length) { initialization = sibling(map[1]); continue }
     const info = row.match(/^#EXTINF:([\d.]+),/)
     if (info) {
       const length = Number(info[1])
       if (!Number.isFinite(length) || length <= 0 || length > 12 || segments.at(-1)?.url === '') throw Error('Invalid duration')
-      segments.push({ url: '', start, end: start + length })
+      if (segments.length >= 4096 || start + length > 86400) throw Error('Playlist too long')
+      segments.push({ url: '', start, end: start + length, initialization })
       start += length
     } else {
       const last = segments.at(-1)
-      if (!last || last.url || !/^[\w-]+\.ts$/.test(row)) throw Error('Unsupported playlist entry')
-      last.url = new URL(row, url).href
+      if (!last || last.url || !(initialization ? /\.(?:m4s|mp4)$/i : /\.ts$/i).test(row)) throw Error('Unsupported playlist entry')
+      last.url = sibling(row)
     }
   }
   if (!segments.at(-1)?.url) throw Error('Incomplete playlist')

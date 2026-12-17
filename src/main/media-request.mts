@@ -1,3 +1,4 @@
+import { publicMediaQuery } from '../shared/media.mts'
 import { lookup } from 'node:dns/promises'
 import { get as secureGet } from 'node:https'
 import { get, type IncomingMessage } from 'node:http'
@@ -23,8 +24,9 @@ export function allowedMediaOrigin(origin: string) {
 export async function mediaRequest(href: string, signal: AbortSignal, range?: string) {
   const url = new URL(href)
   const loopback = url.origin === testOrigin
-  if (url.username || url.password || url.search || url.hash || !allowedMediaOrigin(url.origin)) throw Error('Invalid media address')
+  if (url.username || url.password || !publicMediaQuery(url) || url.hash || !allowedMediaOrigin(url.origin)) throw Error('Invalid media address')
   const { address } = await lookup(url.hostname, { family: 4 })
+  if (!loopback && /^198\.1[89]\./.test(address) && !isIPv4(url.hostname)) throw Error('Reserved media address')
   if (!loopback && (!isIPv4(address) || excluded.check(address))) throw Error('Private media address')
   signal.throwIfAborted()
   return new Promise<IncomingMessage>((resolve, reject) => {

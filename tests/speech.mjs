@@ -27,7 +27,7 @@ export async function checkSpeech({ app, shell, guest, button, status, visit, ba
     return [result[0].start, result[0].end]
   }
   for (const kind of ['local', 'audio', 'mixed', 'hls']) {
-    if (kind === 'local') await button('打开视频').click()
+    if (kind === 'local') await button('打开本地视频').click()
     else {
       await button('新建标签页').click()
       await visit(`${base}/watch?mode=${kind}`)

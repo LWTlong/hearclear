@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const paths = {
+  key: 'M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2zM17 7h.01',
   transcript: 'M4 5h16M4 10h10M4 15h16M4 20h10',
   clip: 'M4 4h16v16H4ZM4 9h16M9 4l-3 5M15 4l-3 5M12 12l4 2.5-4 2.5Z',
   settings: 'M3 7h6m4 0h8M3 17h10m4 0h4M9 4h4v6H9zM13 14h4v6h-4z',

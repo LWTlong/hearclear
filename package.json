@@ -1,6 +1,6 @@
 {
   "name": "hearclear-desktop",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "private": true,
   "main": "out/main/index.js",
   "engines": { "node": ">=22.18.0" },
@@ -10,8 +10,10 @@
     "typecheck": "vue-tsc --noEmit",
     "build:win": "npm run build && node scripts/build-win.mjs",
     "lint": "eslint src tests scripts/build-win.mjs electron.vite.config.ts",
+    "test:workflow": "npm run build && node tests/workflow.mjs",
     "test:workspace": "npm run build && node tests/workspace.mjs",
     "test:online": "npm run build && node tests/online.mjs",
+    "test:login": "npm run build && node tests/site-login.mjs",
     "test:live": "npm run build && node tests/browser.mjs --live --latency",
     "test:fallback": "npm run build && node tests/fallback.mjs",
     "test:provider": "npm run build && node tests/provider.mjs",

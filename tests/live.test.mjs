@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { frameSamples, speechGain, utterances, validPCM, trimOverlap } from '../src/shared/live.mts'
+import { frameSamples, speechGain, spokenLanguage, utterances, validPCM, trimOverlap } from '../src/shared/live.mts'
+
+test('only substantive speech establishes the language for short replies', () => {
+  assert.equal(spokenLanguage('en','Huh? (upbeat music) [music playing]'),undefined)
+  assert.equal(spokenLanguage('ko','너는 왜?'),undefined)
+  assert.equal(spokenLanguage('ja','もしもし、お母さん？'),'ja')
+  assert.equal(spokenLanguage('ko','어디로 가세요?'),'ko')
+  assert.equal(spokenLanguage('en','How are you today?'),'en')
+})
 
 test('gain lifts quiet speech without clipping peaks or lifting steady noise', () => {
   const samples = new Int16Array(32 * frameSamples)

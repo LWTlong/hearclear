@@ -32,6 +32,8 @@ input::placeholder { color: var(--muted) }
 header { height: 88px; color: var(--muted) }
 .top, nav, .tab, .bar, form, .media, h1, .links { display: flex; align-items: center }
 .top { height: 40px; padding: 0 200px 0 16px; gap: 8px; -webkit-app-region: drag }
+.top .account { flex:none; gap:6px; font-size:12px; white-space:nowrap }
+.top .account[aria-pressed=true] { color:var(--ice); background:#79e2d012 }
 .top .job { margin-left: auto; gap: 8px; font-size: 12px; color: var(--ice); white-space: nowrap }
 .top .job .icon { width: 14px }
 .top .remote { color: #ffce98; margin-left: 8px; font-size: 12px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -51,11 +53,14 @@ form { border: 1px solid var(--line); transition: border-color var(--fast), box-
 .address input { color: var(--text) }
 .address small { color: #ffb3a3; white-space: nowrap }
 .address.loading::after { content: ''; position: absolute; inset: auto 3% -1px; height: 2px; background: var(--ice) }
+.file-name { flex:1; min-width:0; padding:0 12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text) }
 .media { gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap }
 .media.found { color: var(--ice) }
 .media span { min-width: 36px; color: var(--text) }
 .media .captions { width: 19px; height: 19px }
 .bar > .player { font-size: 12px; margin-left: 6px; white-space: nowrap; color: var(--ice); border: 1px solid var(--line) }
+.bar > .inline,.bar > .inline:enabled:hover { background:var(--ice); color:var(--ink); font-weight:600 }
+.bar > .inline:focus-visible { outline-color:var(--ink); outline-offset:-4px }
 .language { margin-left: 10px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font: inherit; font-size: 12px }
 .language:focus-visible { outline: 2px solid var(--ice) }
 .links button.open-file { color: var(--text); background: #0d1d3280; gap: 8px }
@@ -68,6 +73,7 @@ form { border: 1px solid var(--line); transition: border-color var(--fast), box-
 .translation.on { background: #79e2d01c; color: var(--ice) }
 .translation.failed { color: #ffb3a3 }
 .translation button:first-child { flex: 1; font-size: 13px; gap: 7px; white-space: nowrap }
+.translation.on button:disabled { opacity: 1 }
 .translation button + button { min-width: 28px; height: 26px; margin-right: 3px; padding: 0 }
 .translation .close { width: 15px; height: 15px }
 .translation .mark { width: 16px; height: 16px }
@@ -92,7 +98,7 @@ main { height: calc(100vh - 88px) }
 .panel-button[aria-pressed=true] { color:var(--ice); background:#79e2d012 }
 @media (prefers-reduced-motion:no-preference) and (hover:hover) { .actions button:hover .icon { transform:translateY(-2px) } }
 @media (max-width:1160px) { .panel-button span { display:none } .bar { padding-inline:6px } .bar .address { margin-inline:4px } }
-@media (max-width:1020px) { .bar .media { max-width:145px; overflow:hidden } .bar > button[aria-label='主页'], .bar > button[aria-label='前进'] { display:none } .bar .translation { margin-left:4px } }
+@media (max-width:1020px) { .bar .media { max-width:145px; overflow:hidden } .bar > button[aria-label='前进'] { display:none } .bar .translation { margin-left:4px } }
 @media (max-height:640px) { .start { padding:12px 0 } .tagline { display:none } .actions { margin-top:18px } .actions button { padding-block:10px } }
 h1 { justify-content: center; gap: 16px; font-size: clamp(40px, 6vh, 56px); font-weight: 600; letter-spacing: -.055em; line-height: 1.15 }
 h1 .mark { width: 1.05em; height: 1.05em; stroke-width: 2.45; filter: drop-shadow(0 0 16px #79e2d033) }
