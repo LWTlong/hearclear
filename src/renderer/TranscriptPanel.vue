@@ -18,19 +18,37 @@ const rows = computed(() => {
   const q = filter.value.trim().toLowerCase()
   return (props.tab.rows ?? []).filter(s => !q || `${s.text} ${s.zh}`.toLowerCase().includes(q)).sort((a,b) => a.startMs - b.startMs)
 })
-const selected = computed(() => rows.value.findLastIndex(r => r.startMs <= Math.round((props.tab.media?.seconds ?? 0) * 1000)))
+const selected = computed(() => {
+  const now = Math.round((props.tab.media?.seconds ?? 0) * 1000)
+  return rows.value.findLastIndex(r => r.startMs <= now && (!props.tab.captions || now < r.endMs))
+})
 function scroll() {
   list.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
 }
 watch(selected, () => { if (follow.value && !filter.value) scroll() }, { flush: 'post' })
 function time(ms: number) { return `${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}` }
 const languages = { en: '英语', ja: '日语', ko: '韩语', auto: '自动' }
-const transcriptHint = computed(() => props.tab.url.startsWith('https://www.youtube.com/watch?') ? '可在视频简介中打开「显示文字稿」，尝试读取时间轴。' : '')
+const captions = computed(() => props.tab.captions)
+const sourceNames: Record<string,string> = { timedtext:'CC 响应', transcript:'站点文字稿', texttrack:'原生字幕', player:'播放器字幕' }
+const transcriptHint = computed(() => {
+  if (!captions.value) return ''
+  if (captions.value.reason === 'LOGIN_REQUIRED') return 'YouTube 要求验证身份。请在原网页完成验证。'
+  if (captions.value.reason === 'UNPLAYABLE') return 'YouTube 当前无法播放该视频，请查看播放器提示。'
+  if (captions.value.reason === 'MEDIA_ERROR') return '播放器无法读取视频，请检查原网页的播放状态。'
+  if (captions.value.reason === 'WAITING_FOR_TRACK') return '正在等待新字幕轨，旧轨译文已清除。'
+  return '正在检查播放器和站点文字稿。暂未读到后续字幕，可继续观看。'
+})
 const workflow = computed(() => props.tab.workflow)
 const stages = { starting: '正在启动 ComfyUI 和本地模型', running: '正在生成双语字幕', failed: '整片翻译失败', cancelled: '整片翻译已取消', done: '整片翻译完成' }
 const progress = computed(() => {
   const { subtitleStatus: status, speech, media, futureLines, checks, detected, language } = props.tab
   if (props.tab.mode === 'off' || workflow.value?.stage === 'done') return null
+  if (captions.value?.part === 'waiting' && ['UNPLAYABLE','LOGIN_REQUIRED','MEDIA_ERROR'].includes(captions.value.reason)) {
+    return { title: '等待 YouTube 恢复播放', detail: transcriptHint.value }
+  }
+  if (captions.value?.render === '等待画面') {
+    return { title: '等待播放器画面', detail: `已保留 ${captions.value.total} 句字幕，画面恢复后将按播放位置显示。` }
+  }
   if (['live', 'lagging', 'awaitingAudio'].includes(status)) {
     const reason = [checks?.read, checks?.decoded, checks?.aligned].find(c => c?.state === 'no')?.reason
     const observed = checks?.observed
@@ -45,6 +63,14 @@ const progress = computed(() => {
   if (speech?.ahead) {
     const until = time((media?.seconds ?? 0) * 1000 + speech.ahead * 1000)
     return { title: `音频已预读 ${speech.ahead} 秒`, detail: `已处理至 ${until}，后续已译 ${futureLines ?? 0} 句。`, ready: true }
+  }
+  const cc = captions.value
+  if (cc?.total) {
+    const title = status === 'gap' ? '当前区间暂无字幕' : props.tab.mode === 'original' ? '正在显示原文' :
+      status === 'chinese' ? '视频已有中文字幕' : status === 'failed' ? '字幕翻译失败' : status !== 'ready' ? '正在翻译字幕' :
+        futureLines ? `字幕已预译 ${futureLines} 句` : '字幕已就绪'
+    const detail = `${sourceNames[cc.source]} · ${cc.complete ? '整轨' : '已读取'} ${cc.total} 句，连续就绪 ${cc.ahead} 秒。${cc.estimated ? `其中 ${cc.estimated} 句的结束时间为估算值。` : ''}`
+    return { title, detail, ready: status === 'ready' || status === 'chinese' }
   }
   if (futureLines) return { title: `字幕已预译 ${futureLines} 句`, detail: '来自网页字幕时间轴。', ready: true }
   if (status === 'line') return { title: '逐句翻译 · 未预读', detail: transcriptHint.value || '跟随播放器当前显示的文字。' }
@@ -98,6 +124,16 @@ const note = computed(() => {
     </div>
     <details v-if="!running && workflow?.stage !== 'done'">
       <summary>预读诊断</summary>
+      <template v-if="captions">
+        <div class="check"><span>YouTube #{{ captions.media }}</span><span>{{ captions.part }} · 音轨 {{ captions.audio }} · CC {{ captions.cc == null ? '未知' : captions.cc ? '开' : '关' }}</span></div>
+        <div class="check"><span>字幕轨</span><span :title="captions.tracks.join(' ')">{{ captions.selected || '未确定' }} / {{ captions.tracks.length }} 轨，a. 表示自动</span></div>
+        <div class="check"><span>网络监听</span><span>{{ captions.observer }} · 启动前 {{ captions.before }} / 后 {{ captions.requests }}</span></div>
+        <div class="check"><span>响应解析</span><span>{{ captions.http }} {{ captions.response }} · {{ captions.parsed }} 句</span></div>
+        <div class="check"><span>时间轴</span><span>{{ captions.language }} {{ captions.end ? `${time(captions.start ?? 0)} – ${time(captions.end)}` : captions.reason || '等待数据' }}</span></div>
+        <div v-if="captions.total" class="check"><span>时间精度</span><span>{{ captions.fractional }} 句起点含小数秒 · {{ captions.estimated }} 句估算结束</span></div>
+        <div class="check"><span>后台进度</span><span>{{ captions.provider }} · {{ captions.completed }} / {{ captions.total }} · 配对 {{ captions.paired }}{{ captions.pending ? ' · 翻译中' : '' }}</span></div>
+        <div class="check"><span>网页显示</span><span>{{ captions.render }} · 丢弃 {{ captions.dropped }} · 翻译失败 {{ captions.failed }}</span></div>
+      </template>
       <div v-for="(label, k) in checks" :key="k" class="check"><span>{{ label }}</span><span :class="tab.checks?.[k].state">{{ tab.checks?.[k].reason ?? '尚未验证' }}</span></div>
       <button @click="exportDiagnostic">保存脱敏诊断</button>{{ saved }}
     </details>

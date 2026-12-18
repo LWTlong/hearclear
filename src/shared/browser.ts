@@ -7,7 +7,7 @@ export type Media = {
 }
 
 export type SubtitleMode = 'off' | 'original' | 'bilingual'
-export type SubtitleStatus = 'line' | 'waiting' | 'missing' | 'translating' | 'ready' | 'failed' | 'chinese' | 'listening' | 'speechError' | 'silence' | 'live' | 'awaitingAudio' | 'restricted' | 'lagging'
+export type SubtitleStatus = 'line' | 'waiting' | 'missing' | 'gap' | 'translating' | 'ready' | 'failed' | 'chinese' | 'listening' | 'speechError' | 'silence' | 'live' | 'awaitingAudio' | 'restricted' | 'lagging'
 
 export type Workflow = {
   stage: 'starting' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -27,6 +27,7 @@ export type Tab = {
   login?: { origin: string; saved: boolean; available: boolean }
   editor?: 'srt' | 'mp4'
   checks?: import('./diagnostics.mjs').Checks
+  captions?: import('./diagnostics.mjs').CaptionInfo
   launch?: 'demo' | 'watch' | 'srt' | 'mp4' | 'comfy'
   rows?: import('./speech.mjs').Segment[]
   imported?: string

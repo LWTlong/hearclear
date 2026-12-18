@@ -10,7 +10,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { localFile, chooseFile, forgetFile, localPartition, registerLocalPlayer, type LocalFile } from './local'
 import { matchesAudio, matchMedia, observedMedia, type Candidate } from '../shared/media.mjs'
 import { allowedMediaOrigin, setMediaTestOrigin } from './media-request.mjs'
-import { watchCaptions, watchId } from './youtube.mjs'
+import { watchId } from './youtube.mjs'
+import { youtubeSession } from './youtube-session.mjs'
 import { batchTranslator, comfyPaths, hardware, runWorkflow } from './workflow'
 import { CacheGap, MediaFailure, readWindow, resolveSource, type WebSource } from './audio'
 import { cachedAudio, publicFragment, type Fragments } from './cached-audio.mjs'
@@ -124,7 +125,7 @@ function createBrowser() {
   let exportStatus = ''
   const completed = new Map<number, SpeechBlock>()
   let sequence = 0
-  let subtitles: { page: Page; stopWatching?: () => void; session: number; generation: number; pending?: AbortController; decoding?: AbortController; live?: boolean; likely?: Tab['detected']; approved?: string; offer?: string; candidate?: WebSource; inline?: WebSource; verifiedAt?: number; mediaSrc?: string } | undefined
+  let subtitles: { page: Page; youtube?: ReturnType<typeof youtubeSession>; session: number; generation: number; pending?: AbortController; decoding?: AbortController; live?: boolean; likely?: Tab['detected']; approved?: string; offer?: string; candidate?: WebSource; inline?: WebSource; verifiedAt?: number; mediaSrc?: string } | undefined
 
   function reportMediaFailure(tab: Tab, error: unknown) {
     if (!(error instanceof MediaFailure)) return
@@ -159,7 +160,7 @@ function createBrowser() {
 
   function stopSubtitles(page: Page) {
     if (subtitles?.page !== page) return
-    subtitles.stopWatching?.()
+    subtitles.youtube?.close()
     subtitles.inline?.buffer?.close()
     page.tab.rebuffer = false
     subtitles.pending?.abort()
@@ -180,16 +181,18 @@ function createBrowser() {
     if (wc && !wc.isDestroyed() && !wc.isCrashed()) wc.send('guest:subtitles', 'off', 0)
   }
 
+  function startSubtitles(page: Page, wc: WebContents, mode: SubtitleMode) {
+    subtitles = { page, session: ++sequence, generation: 0 }
+    page.tab.mode = mode
+    page.tab.subtitleStatus = 'waiting'
+    const canRead = (!!page.file && !page.imported) || (!!fixtureOrigin && page.frame?.origin === fixtureOrigin)
+    wc.send('guest:subtitles', mode, sequence, canRead, page.tab.language)
+    subtitles.youtube = youtubeSession(wc, sequence, page.tab, !!settings.remoteHost, publish)
+  }
+
   function setSubtitles(mode: SubtitleMode) {
     if (subtitles) stopSubtitles(subtitles.page)
-    if (mode !== 'off' && active.view && active.frame && active.tab.media) {
-      subtitles = { page: active, session: ++sequence, generation: 0 }
-      active.tab.mode = mode
-      active.tab.subtitleStatus = 'waiting'
-      const canRead = (!!active.file && !active.imported) || (!!fixtureOrigin && active.frame.origin === fixtureOrigin)
-      active.view.webContents.send('guest:subtitles', mode, sequence, canRead, active.tab.language)
-      if (mode === 'bilingual') subtitles.stopWatching = watchCaptions(active.view.webContents, sequence)
-    }
+    if (mode !== 'off' && active.view && active.frame && active.tab.media) startSubtitles(active,active.view.webContents,mode)
     publish()
   }
 
@@ -335,8 +338,11 @@ function createBrowser() {
     wc.on('will-navigate', (event, url) => { if (!allowed(url)) event.preventDefault() })
     wc.on('will-redirect', (event, url) => { if (!allowed(url)) event.preventDefault() })
     wc.on('will-attach-webview', event => event.preventDefault())
+    let resumeWatch: { id:string; mode:SubtitleMode } | undefined
     wc.on('did-start-navigation', (_event, url, inPlace, main) => {
       if (!main || inPlace || !allowed(url)) return
+      const watch = watchId(url)
+      resumeWatch = watch && subtitles?.page === page && watch === subtitles.youtube?.id ? { id:watch, mode:tab.mode } : undefined
       stopSubtitles(page)
       page.frame = undefined
       page.observed?.clear()
@@ -370,10 +376,11 @@ function createBrowser() {
     wc.on('did-navigate-in-page', (_event, url, main) => {
       if (main && webUrl(url)) {
         if (subtitles?.page === page && watchId(tab.url) !== watchId(url)) {
-          subtitles.stopWatching?.()
+          const mode = tab.mode
+          stopSubtitles(page)
           page.fragments?.clear()
           page.observed?.clear()
-          if (tab.mode === 'bilingual') subtitles.stopWatching = watchCaptions(wc, subtitles.session)
+          if (watchId(url) && mode !== 'off') startSubtitles(page, wc, mode)
         }
         tab.url = url
         tab.login = undefined
@@ -412,11 +419,18 @@ function createBrowser() {
       current.pending = undefined
       current.verifiedAt = undefined
       current.generation = generation
+      current.youtube?.reset()
       tab.speech = undefined
+    })
+    wc.ipc.on('guest:youtube', (event, id, revision, data) => {
+      const current = currentSession(event.senderFrame,id)
+      if (!current?.youtube || revision !== current.generation || tab.mode === 'off') return
+      current.youtube.update(revision,data)
+      if (current.youtube?.owns) { current.pending?.abort(); current.decoding?.abort() }
     })
     wc.ipc.on('guest:lines', (event, id, revision, rows: Segment[]) => {
       const current = currentSession(event.senderFrame, id)
-      if (!current || tab.workflow?.stage === 'done' || current.generation !== revision || !Array.isArray(rows) || rows.length > 40 || !rows.every(validSegment)) return
+      if (!current || current.youtube?.owns || tab.workflow?.stage === 'done' || current.generation !== revision || !Array.isArray(rows) || rows.length > 40 || !rows.every(validSegment)) return
       const history = tab.rows ??= []
       for (const { startMs, endMs, text, zh } of rows) {
         const found = history.find(s => s.startMs === startMs && s.endMs === endMs && s.text === text)
@@ -564,7 +578,7 @@ function createBrowser() {
     })
     wc.ipc.on('guest:status', (event, id, value, src, ahead) => {
       const current = currentSession(event.senderFrame, id)
-      if (!current || !['line', 'waiting', 'missing', 'translating', 'ready', 'failed', 'chinese', 'listening', 'silence', 'speechError', 'live', 'awaitingAudio', 'restricted', 'lagging'].includes(value)) return
+      if (!current || current.youtube?.owns || !['line', 'waiting', 'missing', 'translating', 'ready', 'failed', 'chinese', 'listening', 'silence', 'speechError', 'live', 'awaitingAudio', 'restricted', 'lagging'].includes(value)) return
       if (!['live', 'awaitingAudio', 'lagging'].includes(value)) current.live = false
       if (!current.approved) {
         current.offer = undefined
@@ -591,7 +605,7 @@ function createBrowser() {
     })
     wc.ipc.handle('guest:translate', async (event, id, generation, text, language) => {
       const current = currentSession(event.senderFrame, id)
-      if (!current || current.generation !== generation || current.pending || tab.workflow?.stage === 'done' || tab.mode !== 'bilingual' ||
+      if (!current || current.youtube?.owns || current.generation !== generation || current.pending || tab.workflow?.stage === 'done' || tab.mode !== 'bilingual' ||
         typeof text !== 'string' || !text.trim() || text.length > maxSourceLength) return null
       const request = new AbortController()
       current.pending = request
@@ -607,6 +621,12 @@ function createBrowser() {
     wc.ipc.on('guest:media', (event, value: unknown) => {
       if (!page.frame || event.senderFrame !== page.frame || page.frame !== wc.mainFrame || !isMedia(value)) return
       tab.media = value
+      if (resumeWatch && value) {
+        const { id, mode } = resumeWatch
+        resumeWatch = undefined
+        if (page === active && !subtitles && id === watchId(wc.getURL())) setSubtitles(mode)
+      }
+      if (subtitles?.page === page) subtitles.youtube?.move()
       if (page === active && tab.launch) launchLocal()
       publish()
     })
@@ -823,6 +843,12 @@ function createBrowser() {
         const tab = active.tab
         if (tab.language === cmd.language) break
         tab.language = cmd.language
+        if (subtitles?.page === active && subtitles.youtube?.owns) {
+          subtitles.youtube.changeLanguage()
+          wc?.send('guest:language', subtitles.session, cmd.language)
+          publish()
+          break
+        }
         // A new session would revoke the user's live capture or original-player approval.
         if (subtitles?.page === active && (subtitles.live || subtitles.inline || subtitles.approved || tab.subtitleStatus === 'missing')) {
           tab.rows = undefined
@@ -836,10 +862,11 @@ function createBrowser() {
       }
       case 'subtitles':
         if (cmd.mode !== 'off' && !active.file && active.tab.media && window.isFocused()) wc?.focus()
-        if (subtitles?.page === active && active.tab.speech && cmd.mode !== 'off' &&
+        if (subtitles?.page === active && (active.tab.speech || subtitles.youtube?.owns) && cmd.mode !== 'off' &&
           cmd.mode !== active.tab.mode && active.tab.subtitleStatus !== 'speechError') {
           active.tab.mode = cmd.mode
           wc?.send('guest:display', subtitles.session, cmd.mode)
+          subtitles.youtube?.move()
           publish()
         } else setSubtitles(cmd.mode)
         break

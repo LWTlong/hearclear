@@ -24,7 +24,7 @@ const subtitleLabel = computed(() => {
   const tab = current.value
   if (!tab || tab.mode === 'off') return '翻译'
   return {
-    line: '逐句翻译', waiting: '读字幕', missing: '识别当前声音', translating: '翻译中', failed: '翻译失败',
+    line: '逐句翻译', waiting: '读字幕', missing: '识别当前声音', gap: tab.mode === 'original' ? '原文' : '双语', translating: '翻译中', failed: '翻译失败',
     listening: '识别中', speechError: '识别失败', silence: '静音段',
     live: '实时识别', awaitingAudio: '等待播放', restricted: '读取受限', lagging: '字幕滞后',
     ready: tab.mode === 'original' ? '原文' : '双语', chinese: '中文'
@@ -149,6 +149,14 @@ function clock(seconds: number) {
             <span v-if="state.cpuFallback && current.mode !== 'off' && !current.speech && ['live','listening','lagging'].includes(current.subtitleStatus)" title="显卡识别失败，已在本机使用 CPU。切换模型或重启后会重新检测。">已切至 CPU</span>
             <template v-if="running">整片翻译 {{ current.workflow?.done }} / {{ current.workflow?.total }}</template>
             <template v-else-if="current.workflow?.stage === 'done'">整片已译</template>
+            <template v-else-if="current.captions?.part === 'ad'">广告播放中 · 等待正片</template>
+            <template v-else-if="current.captions?.reason === 'LOGIN_REQUIRED'">YouTube 要求验证身份</template>
+            <template v-else-if="current.captions && ['UNPLAYABLE','MEDIA_ERROR'].includes(current.captions.reason)">YouTube 播放中断</template>
+            <template v-else-if="current.captions?.render === '等待画面'">等待播放器画面</template>
+            <template v-else-if="current.subtitleStatus === 'gap' && current.mode !== 'off'">当前区间暂无字幕</template>
+            <template v-else-if="current.captions?.total">
+              {{ current.captions.source === 'transcript' ? '文字稿' : '网页字幕' }} · {{ current.mode === 'original' ? '原文' : current.subtitleStatus === 'chinese' ? '已有中文' : current.subtitleStatus === 'failed' ? '翻译失败' : current.subtitleStatus !== 'ready' ? '正在翻译' : current.futureLines ? `已预译 ${current.futureLines} 句` : '已就绪' }}
+            </template>
             <template v-else-if="current.checking">核对两段声音，请保持 1× 播放</template>
             <template v-else-if="current.rebuffer">独立预读未通过 · 可用网页缓冲</template>
             <template v-else-if="current.inline && current.checks?.read.state === 'unknown' && current.checks.read.at">{{ current.checks.read.reason }}</template>
@@ -164,7 +172,7 @@ function clock(seconds: number) {
             <template v-else-if="current.futureLines">{{ media.tracks ? `${media.tracks} 条字幕轨` : '网页字幕' }} · 已预译 {{ current.futureLines }} 句</template>
             <template v-else>{{ media.tracks ? `${media.tracks} 条字幕轨` : '无字幕轨' }}</template>
           </template>
-          <template v-else><Icon name="captions" />{{ current.url ? '未检测到视频' : '等待视频' }}</template>
+          <template v-else><Icon name="captions" />{{ current.captions?.reason === 'LOGIN_REQUIRED' ? 'YouTube 要求验证身份' : current.captions?.reason === 'UNPLAYABLE' ? 'YouTube 播放中断' : current.url ? '未检测到视频' : '等待视频' }}</template>
         </div>
         <button v-if="local && media?.duration" class="player" :disabled="state.saving || !!busy" :aria-pressed="!!current.editor" title="导出完整字幕或制作硬字幕片段" @click="send({ action: 'editor', id: current.id, open: !current.editor })">导出</button>
         <button v-if="current.rebuffer && media" class="player inline" title="重新加载当前播放器并恢复进度，仅在内存中读取它收到的公开 MP4 数据。网页按原有会话加载视频。" @click="send({action:'rebuffer'})">重新缓冲并预译</button>
@@ -174,7 +182,7 @@ function clock(seconds: number) {
           {{ current.player === 'available' ? '用内置播放器预译' : current.player === 'opening' ? '取消切换' : current.player === 'failed' ? '切换失败 · 重试' : '返回网页' }}
         </button>
         <button v-if="current.buffering" title="跳过字幕等待，识别将在后台继续" @click="send({ action: 'playNow' })">立即播放</button>
-        <select v-if="!running && !current.imported && media && (!media.tracks || current.inline || (current.mode !== 'off' && ['missing', 'live', 'awaitingAudio', 'lagging'].includes(current.subtitleStatus)))" class="language" aria-label="视频原声语言" :value="current.language" @change="send({ action: 'language', language: ($event.target as HTMLSelectElement).value as Tab['language'] })">
+        <select v-if="!running && !current.imported && media && (current.captions || !media.tracks || current.inline || (current.mode !== 'off' && ['missing', 'live', 'awaitingAudio', 'lagging'].includes(current.subtitleStatus)))" class="language" aria-label="视频原声语言" :value="current.language" @change="send({ action: 'language', language: ($event.target as HTMLSelectElement).value as Tab['language'] })">
           <option value="auto">{{ current.detected ? `自动 · ${{ en: '英语', ja: '日语', ko: '韩语' }[current.detected]}` : '自动' }}</option><option value="en">英语</option><option value="ja">日语</option><option value="ko">韩语</option>
         </select>
         <button v-if="media || current.panel" class="panel-button" aria-label="字幕记录" :aria-pressed="!!current.panel && !current.editor && !current.login" title="搜索字幕、点击回看" @click="send({ action: 'panel' })"><Icon name="transcript" /><span>字幕记录</span></button>

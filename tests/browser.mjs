@@ -347,7 +347,10 @@ try {
       console.log('LIVE 1x', summary)
       await writeFile(`${evidence}/live-${Date.now()}.json`, JSON.stringify({ model, summary, runs }, null, 2))
       assert.equal(delays.length, 24)
-      assert.ok(runs.slice(0,2).every(r => r.rows.length === 12))
+      for (const run of runs) {
+        assert.equal(run.rows.length, ends.length, `${run.rate}× live cue count`)
+        assert.ok(run.times.every(t => t !== null), `${run.rate}× missed a reference cue`)
+      }
     }
     await guest('document.querySelector("video").pause()')
     await status.filter({ hasText: '已暂停采集' }).waitFor()

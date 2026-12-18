@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron'
-import { mediaIdentity, playerCaption, youtubeTranscript } from './page-captions'
+import { mediaIdentity, playerCaption } from './page-captions'
+import { observeYouTube } from './youtube'
 import { captureVideo } from './live'
 import { customPlayer, videoOverlay } from './video-overlay'
 import { trimOverlap } from '../shared/live.mjs'
@@ -21,7 +22,15 @@ let captionStart = 0
 let settle: ReturnType<typeof setTimeout> | undefined
 let source: TextTrack | undefined
 let timeline: { cues: VTTCue[]; language: string; owner?: TextTrack } | undefined
-let enabledCC: HTMLButtonElement | undefined
+let youtube: ReturnType<typeof observeYouTube> | undefined
+let nearby: Segment[] | undefined
+let mountedRows: Segment[] | undefined
+const mounted = new Map<number,VTTCue>()
+function clearNearby() {
+  for (const cue of mounted.values()) cue.track?.removeCue(cue)
+  mounted.clear()
+  nearby = mountedRows = undefined
+}
 let prepared: Segment[] | undefined
 let parallel: TextTrack | undefined
 let parallelElement: HTMLTrackElement | undefined
@@ -225,7 +234,9 @@ function invalidate(keepCaption = false) {
   rendered.clear()
   for (const { cue } of lines.values()) cue.track?.removeCue(cue)
   lines.clear()
+  clearNearby()
   if (session) ipcRenderer.send('guest:reset', session, generation)
+  youtube?.reset()
 }
 
 function playbackEvent(event: Event) {
@@ -263,8 +274,6 @@ function detach() {
   invalidate()
   if (session) ipcRenderer.send('guest:source', session, generation)
   timeline = undefined
-  if (enabledCC?.isConnected && enabledCC.getAttribute('aria-pressed') === 'true' && mediaIdentity(video) === contentId) enabledCC.click()
-  enabledCC = undefined
   clearSourceTracks()
   const alternate = video && fallback.get(video)
   if (alternate) alternate.mode = 'disabled'
@@ -536,6 +545,32 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
   if (!video || video.seeking || identity.endsWith(':ad')) return
   if ((inline || verifying) && !permitsRead(video)) return cancelInline()
   const tracks = subtitleTracks(video)
+  if (nearby && youtube && identity === `${youtube.watch}:video`) {
+    const target = fallback.get(video) ?? video.addTextTrack('subtitles', 'HearClear · 双语', 'zh-Hans')
+    fallback.set(video,target)
+    for (const track of tracks) if (track.mode === 'showing') setMode(track,'hidden')
+    if (overlay?.track !== target) closeOverlay()
+    overlay ??= videoOverlay(video,target,() => true, state => youtube?.paint(state))
+    if (target.mode === 'disabled') target.mode = 'hidden'
+    if (mountedRows === nearby && target.cues?.length === mounted.size) { overlay.draw(); return }
+    mountedRows = nearby
+    const keep = new Set(nearby.map(row => row.startMs))
+    for (const [start,cue] of mounted) if (!keep.has(start)) { cue.track?.removeCue(cue); mounted.delete(start) }
+    for (const row of nearby) {
+      const value = mode === 'original' ? escapeCue(row.text) : translated(row.text,row.zh)
+      let cue = mounted.get(row.startMs)
+      if (!cue || !cue.track) {
+        cue = new VTTCue(row.startMs/1000,row.endMs/1000,value)
+        target.addCue(cue)
+        mounted.set(row.startMs,cue)
+      } else {
+        if (cue.text !== value) cue.text = value
+        if (cue.endTime !== row.endMs/1000) cue.endTime = row.endMs/1000
+      }
+    }
+    overlay.draw()
+    return
+  }
   if (!source || !tracks.includes(source) || !source.cues?.length) {
     const readable = tracks.filter(track => track.cues?.length)
     const choices = readable.length ? readable : tracks
@@ -568,15 +603,8 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
     (!timeline || (timeline.owner === source && timeline.cues.length !== source.cues.length))) {
     timeline = { cues: Array.from(source.cues).filter(isVtt), language: source.language, owner: source }
   }
-  if (contentId && !timeline && !source?.cues?.length && mode === 'bilingual') {
-    const rows = youtubeTranscript(video, contentId)
-    const duration = video.duration
-    if (rows) {
-      // Transcript rows supply starts only. Stop at the next timestamp and cap gaps during silence.
-      const cues = rows.map(({ start, text }, i) => new VTTCue(start, Math.min(start + 6, rows[i+1]?.start ?? duration), escapeCue(text)))
-      timeline = { cues, language }
-    }
-  }
+  // The adapter validates cue ownership even when CDP takes a moment to attach after SPA navigation.
+  if (source?.cues?.length && !live && !listening && location.origin === 'https://www.youtube.com' && location.pathname === '/watch' && /^[\w-]{11}:video$/.test(identity)) return
   const caption = !timeline && !source?.cues?.length && !listening && !verifying && mode === 'bilingual' ? playerCaption(video) : ''
   if (timeline || source?.cues?.length) {
     clearTimeout(deadline)
@@ -677,23 +705,34 @@ export function syncSubtitles(element: HTMLVideoElement | undefined) {
 }
 
 export function connectSubtitles(refresh: (fromToolbar?: boolean) => void) {
-  ipcRenderer.on('guest:youtube-cc', (_event, id: number, watch: string) => {
-    if (session !== id || mode !== 'bilingual' || !video || timeline || mediaIdentity(video) !== `${watch}:video` || source?.cues?.length) return
-    const player = video.closest('.html5-video-player')
-    const cc = player?.querySelector<HTMLButtonElement>('button.ytp-subtitles-button[aria-pressed="false"]')
-    if (cc && !cc.disabled && cc.getAttribute('aria-disabled') !== 'true' && cc.checkVisibility()) {
-      enabledCC = cc
-      cc.click()
-    }
+  ipcRenderer.on('guest:youtube-start', (_event, id: number, watch: string) => {
+    if (session !== id || mode === 'off' || location.origin !== 'https://www.youtube.com') return
+    youtube?.close()
+    youtube = observeYouTube(id,watch,() => ({video,generation,tracks:video ? subtitleTracks(video) : [],hasWindow:(nearby?.length ?? 0) > 1}),refresh)
   })
-  ipcRenderer.on('guest:youtube-timeline', (_event, id: number, watch: string, lang: string, rows: Segment[]) => {
-    if (session !== id || mode !== 'bilingual' || !video || video.currentSrc !== mediaUrl || !video.closest('.html5-video-player') ||
-      contentId !== `${watch}:video` || mediaIdentity(video) !== contentId || !Number.isFinite(video.duration) || source?.cues?.length) return
-    const duration = video.duration
-    const cues = rows.filter(row => row.startMs < duration * 1000).map(row =>
-      new VTTCue(row.startMs / 1000, Math.min(duration, row.endMs / 1000), escapeCue(row.text)))
-    if (!cues.length) return
-    timeline = { cues, language: lang }
+  ipcRenderer.on('guest:youtube-window', (_event, id: number, rev:number, watch:string, version:number, rows:Segment[] | null) => {
+    if (session !== id || generation !== rev || mode === 'off' || !video || youtube?.watch !== watch ||
+        contentId !== `${watch}:video` || mediaIdentity(video) !== contentId || video.currentSrc !== mediaUrl) return
+    if (!nearby || !rows) {
+      clearTimeout(deadline)
+      deadline = undefined
+      clearTimeout(settle)
+      settle = undefined
+      fromPlayer = listening = live = verifying = failed = busy = false
+      displayed = ''
+      endCapture()
+      closeOverlay()
+      clearNearby()
+      for (const {cue} of lines.values()) cue.track?.removeCue(cue)
+      lines.clear()
+      for (const cue of rendered.values()) cue.track?.removeCue(cue)
+      rendered.clear()
+      status = undefined
+      releasePlayback(true)
+    }
+    youtube.window(version)
+    nearby = rows ?? undefined
+    if (rows && video.seeking) youtube.paint('等待画面')
     refresh()
   })
   let imported: HTMLTrackElement | undefined
@@ -826,6 +865,7 @@ export function connectSubtitles(refresh: (fromToolbar?: boolean) => void) {
   ipcRenderer.on('guest:display', (_event, id: number, next: SubtitleMode) => {
     if (id !== session) return
     mode = next
+    mountedRows = undefined
     for (const [segment, cue] of rendered) {
       cue.text = mode === 'original' ? escapeCue(segment.text) : translated(segment.text, segment.zh)
     }
@@ -835,6 +875,8 @@ export function connectSubtitles(refresh: (fromToolbar?: boolean) => void) {
     if (id === session) releasePlayback(true)
   })
   ipcRenderer.on('guest:subtitles', (_event, next: SubtitleMode, id: number, allowed: boolean, lang: SpeechLanguage) => {
+    youtube?.close()
+    youtube = undefined
     returnToPage(false, !!hold)
     releasePlayback(true)
     detach()
@@ -844,5 +886,5 @@ export function connectSubtitles(refresh: (fromToolbar?: boolean) => void) {
     language = lang
     if (next !== 'off') refresh(!allowed)
   })
-  window.addEventListener('pagehide', () => { detach(); mode = 'off'; session = 0 })
+  window.addEventListener('pagehide', () => { youtube?.close(); youtube = undefined; detach(); mode = 'off'; session = 0 })
 }

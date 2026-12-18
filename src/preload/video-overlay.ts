@@ -3,7 +3,7 @@ export function customPlayer(video: HTMLVideoElement) {
   return !video.controls || !!video.closest('.plyr,.video-js,.jwplayer,.html5-video-player')
 }
 
-export function videoOverlay(video: HTMLVideoElement, track: TextTrack, replacesCC: () => boolean) {
+export function videoOverlay(video: HTMLVideoElement, track: TextTrack, replacesCC: () => boolean, paint?: (state:string) => void) {
   const doc = video.ownerDocument
   const win = doc.defaultView!
   const host = doc.createElement('div')
@@ -13,11 +13,17 @@ export function videoOverlay(video: HTMLVideoElement, track: TextTrack, replaces
   host.style.cssText = 'all:initial;position:fixed!important;display:flex!important;justify-content:center!important;align-items:flex-end!important;pointer-events:none!important;z-index:2147483647!important;transform:translateY(-100%)!important'
   box.style.cssText = 'box-sizing:border-box;max-width:100%;padding:.25em .65em;border-radius:.32em;background:rgba(5,9,14,.82);color:white;text-align:center;line-height:1.36;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;white-space:pre-line;overflow-wrap:anywhere;text-shadow:0 1px 2px black'
   let last = ''
-  let restoreCC: (() => void) | undefined
+  let suppressed: { node:HTMLElement; opacity:string } | undefined
+  function suppressCC(node?: HTMLElement | null) {
+    if (suppressed?.node === node) return
+    if (suppressed?.node.style.opacity === '0') suppressed.node.style.opacity = suppressed.opacity
+    suppressed = node ? { node, opacity:node.style.opacity } : undefined
+    if (node) node.style.opacity = '0'
+  }
   function hide() {
+    if (!controller.signal.aborted) paint?.(track.activeCues?.length ? '不可见' : '空档')
     host.remove()
-    restoreCC?.()
-    restoreCC = undefined
+    suppressCC()
   }
   function draw() {
     if (controller.signal.aborted) return
@@ -35,14 +41,7 @@ export function videoOverlay(video: HTMLVideoElement, track: TextTrack, replaces
     if (!text || !video.isConnected || video.seeking || (full && !full.contains(video))) { hide(); return }
     const rect = video.getBoundingClientRect()
     if (rect.width < 120 || rect.height < 70 || !video.checkVisibility({ visibilityProperty:true, opacityProperty:true })) { hide(); return }
-    if (!restoreCC && replacesCC()) {
-      const cc = video.closest('.html5-video-player')?.querySelector<HTMLElement>('.ytp-caption-window-container')
-      if (cc) {
-        const opacity = cc.style.opacity
-        cc.style.opacity = '0'
-        restoreCC = () => { if (cc.style.opacity === '0') cc.style.opacity = opacity }
-      }
-    }
+    suppressCC(replacesCC() ? video.closest('.html5-video-player')?.querySelector<HTMLElement>('.ytp-caption-window-container') : undefined)
     if (text !== last) {
       last = text
       box.replaceChildren()
@@ -65,6 +64,10 @@ export function videoOverlay(video: HTMLVideoElement, track: TextTrack, replaces
     host.style.maxHeight = `${rect.height * .72}px`
     host.style.overflow = 'hidden'
     box.style.fontSize = `${Math.max(13, Math.min(42, rect.width / 36, rect.height / 18))}px`
+    if (paint) {
+      const bounds = box.getBoundingClientRect()
+      paint(bounds.width && bounds.height && bounds.top < win.innerHeight && bounds.bottom > 0 && !doc.hidden ? '可见' : '不可见')
+    }
   }
   const controller = new AbortController()
   const options = { signal: controller.signal, capture: true }

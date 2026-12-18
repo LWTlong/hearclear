@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import type { Segment } from '../shared/speech.mts'
+import { captionBytes, parseCaptions, parseTranscript, transcriptRequest } from './caption-parser.mts'
 
 export function watchId(href: string) {
   const url = URL.parse(href)
@@ -9,82 +9,94 @@ export function watchId(href: string) {
 
 export function captionLanguage(href: string, id: string) {
   const url = URL.parse(href)
-  if (url?.origin !== 'https://www.youtube.com' || url.pathname !== '/api/timedtext' ||
-    url.searchParams.get('v') !== id || url.searchParams.get('fmt') !== 'json3') return
+  if (url?.origin !== 'https://www.youtube.com' || url.pathname !== '/api/timedtext' || url.searchParams.get('v') !== id ||
+    !['json3','vtt','srv1','srv2','srv3',''].includes(url.searchParams.get('fmt') ?? '')) return
   const lang = url.searchParams.get('tlang') || url.searchParams.get('lang')
-  if (lang && /^[a-z]{2,3}(-[\w-]{1,16})?$/i.test(lang)) return lang
+  if (lang && /^[a-z]{2,3}(?:-[a-z\d]{2,8}){0,2}$/i.test(lang)) return lang
 }
 
-export function captionRows(body: string) {
-  if (Buffer.byteLength(body) > 2 * 1024 * 1024) return []
-  const { events } = JSON.parse(body)
-  const rows: Segment[] = []
-  if (!Array.isArray(events) || events.length > 16000) return []
-  for (const event of events) {
-    if (!Array.isArray(event?.segs)) continue
-    const text = event.segs.map((part: { utf8?: string }) => typeof part?.utf8 === 'string' ? part.utf8 : '').join('').replace(/\s+/gu,' ').trim()
-    if (!text) continue
-    const { tStartMs: startMs, dDurationMs: duration } = event
-    if (!Number.isSafeInteger(startMs) || startMs < 0 || !Number.isSafeInteger(duration) || duration <= 0 ||
-      startMs + duration > 86400000 || text.length > 500 || rows.length >= 4000) return []
-    const previous = rows.at(-1)
-    if (previous) {
-      if (startMs <= previous.startMs) return []
-      // Auto captions keep the preceding line in a rolling window. Render each phrase once.
-      previous.endMs = Math.min(previous.endMs, startMs)
-    }
-    rows.push({ startMs, endMs: startMs + duration, text, zh: '' })
-  }
-  return rows
-}
+type Response = { language:string; key:string; auto:boolean; epoch:number; transcript?:boolean; accepted?:boolean }
+type Parsed = ReturnType<typeof parseCaptions>
 
-// Observe one normal CC response after translation is enabled. Never request a timedtext URL ourselves.
-export function watchCaptions(wc: WebContents, session: number) {
-  const id = watchId(wc.getURL())
+// One observer for this watch page, only after consent. Never replay a signed URL.
+export function watchCaptions(wc: WebContents, id: string, epoch: () => number,
+  status: (state: string, code?: number) => void, receive: (meta: Response, parsed: Parsed) => void) {
   const debug = wc.debugger
-  if (!id || debug.isAttached()) return
-  let frame = '', closed = false
-  const pending = new Map<string,string>()
+  let frame = '', closed = false, attached = false, reading = 0
+  const pending = new Map<string,Response>()
+  function active() { return !closed && !wc.isDestroyed() && watchId(wc.getURL()) === id }
   function close() {
     if (closed) return
     closed = true
-    clearTimeout(timer)
     pending.clear()
     debug.removeListener('message', message)
-    debug.removeListener('detach', close)
-    if (!wc.isDestroyed() && debug.isAttached()) debug.detach()
+    debug.removeListener('detach', detached)
+    if (attached && !wc.isDestroyed() && debug.isAttached()) debug.detach()
   }
-  function active() { return !closed && !wc.isDestroyed() && watchId(wc.getURL()) === id }
+  function detached() {
+    attached = false
+    if (active()) status('DETACHED')
+    close()
+  }
   function message(_event: Electron.Event, method: string, params: Record<string, unknown>) {
     const key = params.requestId
     if (typeof key !== 'string' || !active()) return
-    if (method === 'Network.responseReceived' && params.frameId === frame && ['XHR','Fetch'].includes(String(params.type))) {
-      const response = params.response as { url: string; status: number; mimeType: string }
-      const language = captionLanguage(response.url, id!)
-      if (language && response.status === 200 && /^(application\/json|text\/plain)$/i.test(response.mimeType) && pending.size < 4) pending.set(key,language)
-    } else if (method === 'Network.loadingFailed') pending.delete(key)
-    else if (method === 'Network.loadingFinished') {
-      const language = pending.get(key)
+    if (method === 'Network.requestWillBeSent' && params.frameId === frame) {
       pending.delete(key)
-      if (!language || Number(params.encodedDataLength) > 2 * 1024 * 1024) return
+      const request = params.request as {url:string; method:string; postData?:string}
+      const url = URL.parse(request.url)
+      if (url?.origin !== 'https://www.youtube.com') return
+      const transcript = url.pathname === '/youtubei/v1/get_transcript' && request.method === 'POST' && transcriptRequest(request.postData,id)
+      const language = transcript ? 'und' : captionLanguage(request.url,id)
+      if (!language) return
+      if (pending.size + reading >= 4) { status('REQUEST_LIMIT'); return }
+      const auto = url.searchParams.get('kind') === 'asr'
+      const translated = url.searchParams.has('tlang')
+      pending.set(key,{language, key: `${translated ? 't' : auto ? 'a' : ''}.${language}`,auto,epoch:epoch(),transcript})
+    } else if (method === 'Network.responseReceived' && params.frameId === frame && ['XHR','Fetch'].includes(String(params.type))) {
+      const response = params.response as { url: string; status: number }
+      let meta = pending.get(key)
+      const url = URL.parse(response.url)
+      const language = captionLanguage(response.url,id)
+      if (!meta && language && url && pending.size + reading < 4) {
+        const auto = url.searchParams.get('kind') === 'asr'
+        meta = { language,key:`${url.searchParams.has('tlang') ? 't' : auto ? 'a' : ''}.${language}`,auto,epoch:epoch() }
+        pending.set(key,meta)
+      }
+      if (!meta) return
+      status('RESPONSE', response.status)
+      const valid = meta.transcript ? url?.origin === 'https://www.youtube.com' && url.pathname === '/youtubei/v1/get_transcript' : language === meta.language
+      if (response.status !== 200 || !valid) pending.delete(key)
+      else meta.accepted = true
+    } else if (method === 'Network.loadingFailed' && pending.delete(key)) status('REQUEST_FAILED')
+    else if (method === 'Network.loadingFinished') {
+      const meta = pending.get(key)
+      if (!meta) return
+      pending.delete(key)
+      if (!meta.accepted) return
+      if (Number(params.encodedDataLength) > captionBytes) { status('BODY_LIMIT'); return }
+      reading++
       void debug.sendCommand('Network.getResponseBody',{requestId:key}).then(result => {
-        if (!active() || typeof result.body !== 'string') return
-        const rows = captionRows(result.base64Encoded ? Buffer.from(result.body,'base64').toString() : result.body)
-        if (!rows.length) return
-        wc.send('guest:youtube-timeline', session, id, language, rows)
-        close()
-      }).catch(() => {})
+        if (!active() || meta.epoch !== epoch()) return
+        if (typeof result.body !== 'string') { status('BODY_UNAVAILABLE'); return }
+        const body = result.base64Encoded ? Buffer.from(result.body,'base64').toString() : result.body
+        if (!meta.transcript || !body.trim()) { receive(meta,parseCaptions(body,meta.auto)); return }
+        const parsed = parseTranscript(body)
+        const sample = parsed.rows.slice(0,4).map(r => r.text).join(' ')
+        const language = parsed.selected || (/\p{Script=Han}/u.test(sample) && !/[ぁ-ヿ]/u.test(sample) ? 'zh' : 'und')
+        receive({...meta,language,key:`u.${language}`},{...parsed,dropped:parsed.dropped + Number(parsed.truncated),format:'TRANSCRIPT',error:parsed.rows.length ? '' : 'NO_VALID_CUES'})
+      }).catch(() => { if (active()) status('BODY_UNAVAILABLE') }).finally(() => { reading-- })
     }
   }
-  try { debug.attach('1.3') } catch { return }
-  const timer = setTimeout(close, 30000)
-  debug.once('detach', close)
+  if (debug.isAttached()) { status('BUSY'); return close }
+  try { debug.attach('1.3'); attached = true } catch { status('ATTACH_FAILED'); return close }
+  debug.once('detach', detached)
   debug.on('message', message)
   void debug.sendCommand('Page.getFrameTree').then(async tree => {
     if (!active()) return
     frame = tree.frameTree.frame.id
-    await debug.sendCommand('Network.enable', {maxTotalBufferSize:4194304, maxResourceBufferSize:2097152})
-    if (active()) wc.send('guest:youtube-cc', session, id)
-  }).catch(close)
+    await debug.sendCommand('Network.enable', { maxTotalBufferSize:captionBytes * 2, maxResourceBufferSize:captionBytes })
+    if (active()) status('LISTENING')
+  }).catch(() => { if (active()) status('NETWORK_FAILED'); close() })
   return close
 }

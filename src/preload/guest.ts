@@ -36,6 +36,11 @@ window.addEventListener('blur', event => {
 
 // The top-level isolated preload can inspect same-origin children without enabling Node in frames.
 function primaryVideo() {
+  if (location.origin === 'https://www.youtube.com' && location.pathname === '/watch') {
+    const player = document.querySelector('#movie_player')
+    const main = player?.querySelector<HTMLVideoElement>('video.html5-main-video') ?? player?.querySelector('video')
+    if (player) return main && visible(main) && main.getBoundingClientRect().width ? main : undefined
+  }
   const preferred = liveVideo() ?? interrupted?.video
   let best: HTMLVideoElement | undefined
   let bestScore = 0
@@ -97,6 +102,7 @@ function schedule() {
 function observe(doc: Document) {
   if (observed.has(doc) || !doc.defaultView) return
   observed.add(doc)
+  if (doc === document && location.origin === 'https://www.youtube.com') doc.addEventListener('seeking',schedule,true)
   for (const name of ['play', 'playing', 'waiting', 'pause', 'seeked', 'ratechange', 'loadedmetadata', 'durationchange', 'emptied', 'ended', 'timeupdate', 'scroll', 'resize', 'pageshow']) {
     doc.defaultView.addEventListener(name, schedule, { capture: true, passive: true })
   }
@@ -104,11 +110,13 @@ function observe(doc: Document) {
   const observer = new MutationObserver(records => {
     if (records.some(r => r.attributeName === 'controlslist' || (r.target.nodeType === 1 &&
       (r.target as Element).closest('.ytp-caption-window-container,.plyr__captions,.vjs-text-track-display,[target-id="engagement-panel-searchable-transcript"]')) || [...r.addedNodes, ...r.removedNodes].some(node =>
-      node.nodeType === 1 && ((node as Element).matches('video,track,iframe') || (node as Element).querySelector('video,track,iframe'))))) schedule()
+      node.nodeType === 1 && ((node as Element).matches('video,track,iframe,.ytp-caption-window-container') || (node as Element).querySelector('video,track,iframe,.ytp-caption-window-container'))))) schedule()
   })
   observer.observe(doc, { childList: true, subtree: true, attributeFilter: ['controlslist'] })
 }
 window.addEventListener('DOMContentLoaded', () => {
+  observe(document)
   connectSubtitles(report)
+  document.addEventListener('visibilitychange',schedule)
   schedule()
 })
