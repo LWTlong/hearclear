@@ -69,6 +69,8 @@ export type VideoGeneration = {
   usage?: Record<string, number>
   fallback?: boolean
   reusedPose?: boolean
+  reusedShots?: number
+  previewShot?: number
   failedStage?: string
   steps?: number
   shot?: number

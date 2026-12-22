@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { creationPlan, editArguments, splitStory, validCreation } from '../src/shared/creation.mts'
-import { assetShelf, readiness } from '../src/main/creation.mts'
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { creativeWeights, creationPlan, editArguments, shotIndices, splitStory, validCreation } from '../src/shared/creation.mts'
+import { assetShelf, readiness, storyCache } from '../src/main/creation.mts'
 import { isCommand } from '../src/shared/policy.mts'
 
 const motion = { mode: 'motion', source: randomUUID(), photo: randomUUID(), prompts: ['主角起跳扣篮'], size: 'portrait',
-  seconds: 2, start: 0, anchor: null, audio: true, cpu: false, compact: true, seed: 1 }
+  seconds: 2, start: 0, anchor: null, audio: true, cpu: false, profile: 'compact', seed: 1 }
 
 test('motion and pose preview use separate requirements and never take a path from the renderer', () => {
   const valid = opts => isCommand({ action: 'createClip', creation: { ...motion, ...opts } })
@@ -17,14 +17,19 @@ test('motion and pose preview use separate requirements and never take a path fr
   assert.ok(valid({ mode: 'pose', photo: undefined, prompts: [], audio: false }))
   for (const invalid of [{ photo: undefined }, { mode: 'pose' }, { prompts: [null] }, { start: NaN },
     { anchor: 1.1 }, { cpu: 1 }, { seconds: 120 }, { prompts: ['x'.repeat(481)] }, { size: '4K' },
-    { prompt: 'hi', prompts: [] }, { source: '/tmp/private.mp4' }, { photo: 'https://example.org/x' }]) {
+    { prompt: 'hi', prompts: [] }, { source: '/tmp/private.mp4' }, { photo: 'https://example.org/x' }, { profile: 'custom' }]) {
     assert.equal(valid(invalid), false)
   }
 })
 
 test('motion windows include the boundary, keep exactly 16 frames/s and never exceed 33 frames', () => {
-  for (const compact of [true, false]) for (const seconds of [2, 4]) {
-    const plan = creationPlan({ ...motion, compact, seconds })
+  for (const profile of ['compact', 'detail', 'native']) for (const seconds of [2, 4]) {
+    const plan = creationPlan({ ...motion, profile, seconds })
+    if (profile === 'native') {
+      assert.deepEqual(plan.size, [480, 832])
+      assert.equal(plan.frames, 17)
+      assert.equal(plan.count, seconds)
+    }
     assert.equal(plan.frames % 4, 1)
     assert.ok(plan.frames <= 33)
     assert.equal(plan.keep, plan.frames - 1)
@@ -43,12 +48,55 @@ test('a story has a bounded editable shot list, no lost beats and exact timeline
     const story = { ...motion, mode: 'story', source: undefined, photo: undefined, audio: false, seconds, prompts }
     assert.ok(validCreation(story))
     assert.ok(!validCreation({ ...story, audio: true }))
+    assert.ok(!validCreation({ ...story, profile: 'native' }))
     assert.ok(!validCreation({ ...story, prompts: prompts.slice(1) }))
     const { count, frames, keep } = creationPlan(story)
     assert.equal(count, prompts.length)
     assert.equal(count * keep, 16 * seconds)
     assert.ok(keep < frames && Number.isInteger(keep))
   }
+})
+
+test('a preview keeps its original story index, duration and seed, and cannot skip a motion window', () => {
+  const full = { ...motion, mode: 'story', source: undefined, audio: false, seconds: 15, prompts: Array(8).fill('起跳') }
+  const preview = { ...full, previewShot: 6 }
+  assert.ok(validCreation(preview))
+  assert.deepEqual(shotIndices(full), [0, 1, 2, 3, 4, 5, 6, 7])
+  assert.deepEqual(shotIndices(preview), [6])
+  assert.deepEqual(creationPlan(full), creationPlan(preview))
+  assert.equal(creationPlan(preview).keep, 30)
+  assert.ok(!validCreation({ ...motion, previewShot: 0 }))
+  for (const previewShot of [-1, 8, null, 1.2, '2']) assert.ok(!validCreation({ ...full, previewShot }))
+})
+
+test('story preview is reusable per shot only in the same workspace with the same inputs', async () => {
+  const engine = await mkdtemp(join(tmpdir(), 'hc-cache-'))
+  const shelf = assetShelf()
+  const full = { ...motion, mode: 'story', source: undefined, audio: false, seconds: 15, prompts: Array(8).fill('起跳') }
+  const cache = (changes, workspace = shelf) => storyCache(workspace, { engine }, { ...full, ...changes })
+  try {
+    for (const [folder, name] of Object.values(creativeWeights)) {
+      const dir = join(engine, 'models', folder)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, name), 'placeholder')
+    }
+    const file = join(engine, 'shot-3.mp4')
+    const stub = Buffer.from('0000ftypisom00000000')
+    await writeFile(file, stub)
+    await cache({ previewShot: 3 }).store(3, file)
+    assert.deepEqual(cache({}).read(3), stub)
+    assert.equal(cache({}).read(4), undefined)
+    assert.equal(cache({}, assetShelf()).read(3), undefined)
+    assert.deepEqual(cache({ prompts: full.prompts.with(4, '转身') }).read(3), stub)
+    for (const change of [{ prompts: full.prompts.with(3, '转身') }, { profile: 'detail' }, { seed: 9 }, { cpu: true },
+      { photo: randomUUID() }, { size: 'landscape' }]) assert.equal(cache(change).read(3), undefined)
+    const [folder, name] = creativeWeights.vace
+    await utimes(join(engine, 'models', folder, name), 1, 1)
+    assert.equal(cache({}).read(3), undefined)
+    await writeFile(file, Buffer.concat([stub, Buffer.alloc(1024 ** 2)]))
+    await cache({}).store(3, file)
+    assert.equal(cache({}).read(3), undefined)
+  } finally { await rm(engine, { recursive: true, force: true }) }
 })
 
 test('media selection validates kind, rejects changed files and never exposes the full path', async () => {

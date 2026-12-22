@@ -31,7 +31,8 @@ const status = computed(() => {
     case 'decode': return '正在分块解码画面'
     case 'encode': return '正在编码 MP4'
     case 'cancelling': return '正在停止并释放显存'
-    case 'done': return (job.mode === 'pose' ? '骨架预览完成' : '生成完成') + tracked.value
+    case 'done': return job.previewShot !== undefined ? `第 ${job.previewShot + 1} 镜试拍完成` :
+      (job.mode === 'pose' ? '骨架预览完成' : '生成完成') + tracked.value
     case 'failed': {
       const stage = job.failedStage && stages[job.failedStage]
       return (job.mode && stage ? shot + stage + '失败 · ' : '') + (job.reason ?? '生成失败')
@@ -127,6 +128,7 @@ async function save() {
         </div>
         <p v-if="video.job?.fallback" class="save-status">显卡不可用或显存不足，已切换为 CPU。</p>
         <p v-if="video.job?.reusedPose" class="spec">已复用上次提取的动作。</p>
+        <p v-if="video.job?.reusedShots" class="spec">已复用 {{ video.job.reusedShots }} 个完成的镜头。</p>
         <details v-if="video.job?.ramMiB" class="telemetry">
           <summary>子进程内存峰值 {{ video.job.ramMiB }} MiB · 种子 {{ video.job.seed }}</summary>
           <p>可用物理内存最低 {{ video.job.minFreeMiB }} MiB<span v-if="video.job.minCommitMiB !== undefined"> · 提交余量最低 {{ video.job.minCommitMiB }} MiB</span></p>

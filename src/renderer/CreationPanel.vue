@@ -16,7 +16,8 @@ async function remember() {
   if (!error.value && !keep && !photos.value.some(item => item.id === id)) photo.value = ''
 }
 const start = ref(0), anchor = ref<number | null>(null), motionSeconds = ref(2), storySeconds = ref(15)
-const compact = ref(true), cpu = ref(false), audio = ref(true)
+const profile = ref<Creation['profile']>('compact')
+const cpu = ref(false), audio = ref(true)
 const size = ref<Creation['size']>('portrait')
 const seed = ref(5912307)
 const prompt = ref(''), script = ref(''), continuity = ref(''), shots = ref<string[]>([])
@@ -27,7 +28,8 @@ const locked = computed(() => props.video.busy || choosing.value || props.saving
 const edit = computed(() => ({
   mode: props.mode, start: story.value ? 0 : start.value,
   seconds: story.value ? storySeconds.value : motionSeconds.value,
-  size: size.value, anchor: anchor.value, seed: seed.value, compact: compact.value, cpu: cpu.value,
+  size: size.value, anchor: anchor.value, seed: seed.value, cpu: cpu.value,
+  profile: profile.value,
   source: story.value ? undefined : source.value?.id, photo: photo.value || undefined, audio: !story.value && audio.value,
   prompts: story.value ? shots.value.map(text => text.trim() ? [continuity.value.trim(), text.trim()].filter(Boolean).join('。') : '') :
     [`Single performer, full body, follow the reference pose sequence. ${prompt.value.trim()}`]
@@ -38,6 +40,7 @@ const available = computed(() => !props.video.blocked && !locked.value)
 const canRender = computed(() => available.value && !props.video.creation[props.mode] && validCreation(edit.value))
 const canPreview = computed(() => available.value && !props.video.creation.pose && validCreation(preview.value))
 const issues = computed(() => props.video.blocked ? '请先结束字幕、翻译或导出。' : props.video.creation[props.mode])
+watch(story, enabled => { if (enabled && profile.value === 'native') profile.value = 'compact' })
 watch([script, storySeconds], () => { shots.value = []; question.value = answer.value = '' })
 watch(() => props.video.storyHost, () => { question.value = answer.value = '' })
 async function planWithAI() {
@@ -69,8 +72,10 @@ async function pick(kind: AssetType) {
     }
   } finally { choosing.value = false }
 }
-function startJob(pose = false) {
-  if (pose ? canPreview.value : canRender.value) send({ action: 'createClip', creation: pose ? preview.value : edit.value })
+function startJob(pose = false, previewShot?: number) {
+  if (pose ? canPreview.value : canRender.value) {
+    send({ action: 'createClip', creation: pose ? preview.value : { ...edit.value, previewShot } })
+  }
 }
 </script>
 
@@ -100,9 +105,13 @@ function startJob(pose = false) {
           <button type="button" :disabled="!script.trim() || !!question && !answer.trim()" @click="planWithAI">{{ planning ? '正在编排…' : question ? '发送回答并编排' : '发送文字给 AI 编排' }}</button>
         </template>
         <div v-if="shots.length" class="shots">
-          <label v-for="(_, i) in shots" :key="i"><span>镜头 {{ i+1 }}</span><textarea v-model="shots[i]" rows="2" :aria-label="`镜头 ${i+1}`" /></label>
+          <div v-for="(_, i) in shots" :key="i" class="shot">
+            <label :for="`scene-${i}`">镜头 {{ i+1 }}</label>
+            <textarea :id="`scene-${i}`" v-model="shots[i]" rows="2" :aria-label="`镜头 ${i+1}`" />
+            <button type="button" :aria-label="`试拍镜头 ${i+1}`" :disabled="!canRender" @click="startJob(false, i)">试拍</button>
+          </div>
         </div>
-        <p v-if="shots.length">已排 {{ shots.length }} 镜，按顺序硬切。修改原剧情或时长会重置分镜。</p>
+        <p v-if="shots.length">已排 {{ shots.length }} 镜，按顺序硬切。可先试拍单镜。本次会话会复用参数未变的小片段，重启后清空。修改原剧情或时长会重置分镜。</p>
       </template>
       <label>{{ story ? '角色参考图（可选）' : '谁来演？' }}</label>
       <div class="fields">
@@ -118,7 +127,11 @@ function startJob(pose = false) {
       <textarea v-else v-model="prompt" aria-label="画面描述" rows="2" maxlength="380" placeholder="描述画面，如穿蓝色球衣的主角跃起扣篮，傍晚的室外球场" />
       <div class="fields">
         <label>画幅<select v-model="size"><option value="portrait">竖屏</option><option value="landscape">横屏</option></select></label>
-        <label>资源档<select v-model="compact"><option :value="true">省内存</option><option :value="false">细节优先</option></select></label>
+        <label>资源档<select v-model="profile">
+          <option value="compact">省内存草稿</option>
+          <option value="detail">较大草稿</option>
+          <option v-if="!story" value="native">480p 实验</option>
+        </select></label>
         <label>计算设备<select v-model="cpu"><option :value="false">显卡优先</option><option :value="true">仅 CPU</option></select></label>
       </div>
       <div class="fields">
@@ -126,6 +139,8 @@ function startJob(pose = false) {
         <label>随机种子<input v-model.number="seed" type="number" min="0" max="4294967295"></label>
       </div>
       <p>{{ plan.size.join(' × ') }} · {{ plan.steps }} 步 · {{ plan.count }} 段串行{{ story ? ' · 无声' : '' }}。{{ cpu ? '仅 CPU 可能需要数小时。' : '显存不足时自动用 CPU 重试当前段，可能需要数小时。' }}</p>
+      <p v-if="edit.profile === 'native'" class="notice">480p 逐秒生成，耗时和内存需求更高，尚未在 6 GB 显卡上验证。建议先看骨架，再试 2 秒。</p>
+      <p v-else>草稿用于验证动作和资源消耗。低分辨率可能导致人物变形、颜色失真。</p>
     </fieldset>
     <p v-if="error" class="notice">{{ error }}</p>
     <p v-if="issues" class="notice">{{ issues }} <button v-if="!video.blocked" type="button" @click="send({action:'videoStatus'})">重新检测</button></p>
@@ -157,7 +172,8 @@ button.primary { background:var(--ice); color:var(--ink) }
 button:enabled:hover { border-color:var(--ice); filter:brightness(1.12) }
 button:disabled { opacity:.48 }
 .shots { display:grid; gap:8px; max-height:230px; overflow-y:auto; padding-right:5px }
-.shots label { color:var(--ice); font-size:12px; grid-template-columns:52px 1fr; align-items:center }
+.shot { display:grid; grid-template-columns:48px minmax(0, 1fr) 52px; align-items:center; gap:6px }
+.shot label { color:var(--ice); font-size:12px }
 .notice { color:#ffd09e }
 .notice button { width:auto; padding:3px 6px }
 </style>

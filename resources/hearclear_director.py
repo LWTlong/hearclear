@@ -5,19 +5,22 @@ import os
 from pathlib import Path
 import sys
 import threading
-import time
 import traceback
 
 CHANNEL = sys.stdout
+OUTPUT_LOCK = threading.Lock()
 MIB = 1024 ** 2
 NEGATIVE = 'blurry, static, subtitles, text, watermark, distorted anatomy, low quality'
 
 
 def report(event, value=0):
-    print(json.dumps([event, value]), file=CHANNEL, flush=True)
+    # The memory sampler and inference callbacks share the same line-oriented pipe.
+    with OUTPUT_LOCK:
+        CHANNEL.write(json.dumps([event, value]) + '\n')
+        CHANNEL.flush()
 
 
-def monitor():
+def monitor(stop):
     import psutil
     process = psutil.Process()
     low = 0
@@ -28,7 +31,7 @@ def monitor():
                 (name, ctypes.c_ulonglong) for name in ('ram', 'free', 'limit', 'commit', 'total', 'avail', 'extra')]
         status = MemoryStatus()
         status.length = ctypes.sizeof(status)
-    while True:
+    while not stop.is_set():
         info = process.memory_info()
         ram = psutil.virtual_memory().available // MIB
         commit = None
@@ -40,7 +43,7 @@ def monitor():
         if low >= 3:
             report('commit' if commit_low else 'ram')
             os._exit(3)
-        time.sleep(0.4)
+        stop.wait(0.4)
 
 
 def pose(request, root, directory):
@@ -132,7 +135,7 @@ def render(request, engine, directory):
                 control[0] = torch.from_numpy(np.array(prior)).float() / 255
             mask = torch.ones((length, height, width))
             mask[0] = 0
-    positive, negative = condition(1 if motion else index + 1), condition(0)
+    positive, negative = condition(1 if motion else request['embedding']), condition(0)
     vae, = nodes.VAELoader().load_vae(models['vae'])
     positive, negative, latent, trim = WanVaceToVideo.execute(
         positive, negative, vae, width, height, length, 1, 1.0, control_video=control,
@@ -176,7 +179,18 @@ def run():
     engine, directory = map(lambda p: Path(p).resolve(), sys.argv[1:])
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     request = json.loads(sys.stdin.buffer.readline(65536))
-    threading.Thread(target=monitor, daemon=True).start()
+    stop = threading.Event()
+    sampler = threading.Thread(target=monitor, args=(stop,), daemon=True)
+    sampler.start()
+    try:
+        execute(request, engine, directory)
+    finally:
+        stop.set()
+        sampler.join()
+    report('done')
+
+
+def execute(request, engine, directory):
     import torch
     torch.set_num_threads(min(6, os.cpu_count() or 1))
     root = engine / 'models'
@@ -195,7 +209,6 @@ def run():
                     report('vram', torch.cuda.max_memory_reserved() // MIB)
         else:
             raise ValueError('stage')
-    report('done')
 
 
 if __name__ == '__main__':

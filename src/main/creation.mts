@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { freemem, tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { creativeWeights, creationPlan, editArguments, validCreation, type Asset, type AssetType,
+import { creativeWeights, creationPlan, editArguments, shotIndices, validCreation, type Asset, type AssetType,
   type Creation, type CreationMode } from '../shared/creation.mts'
 import type { VideoGeneration } from '../shared/browser'
 
@@ -101,6 +101,31 @@ const errors = new Map(Object.entries({
 // At most one small keypoint track per open workspace, with no decoded source frames.
 const tracks = new WeakMap<ReturnType<typeof assetShelf>, { key: string; points: Buffer; hits?: number }>()
 
+// Independent story shots are resumable within this workspace. Motion windows depend on the preceding frame.
+type Clip = { key: string; bytes: Buffer }
+const storyClips = new WeakMap<ReturnType<typeof assetShelf>, Map<number, Clip>>()
+export function storyCache(shelf: ReturnType<typeof assetShelf>, paths: Engine, request: Creation) {
+  const clips = storyClips.get(shelf) ?? new Map<number, Clip>()
+  storyClips.set(shelf, clips)
+  const stamp = Object.entries(creativeWeights).filter(([id]) => id !== 'pose').map(([, [folder, name]]) =>
+    statSync(join(paths.engine, 'models', folder, name)).mtimeMs)
+  const { size, keep, frames, steps } = creationPlan(request)
+  const key = (i: number) => JSON.stringify([paths.engine, stamp, size, keep, frames, steps, request.cpu,
+    request.photo, request.seed + i, request.prompts[i]])
+  return {
+    read(i: number) {
+      const cached = clips.get(i)
+      return cached?.key === key(i) ? cached.bytes : undefined
+    },
+    async store(i: number, file: string) {
+      // One compressed clip per index, at most 15 MiB in total. Never cache raw frames.
+      if ((await stat(file)).size > MiB) return
+      const bytes = await readFile(file)
+      if (bytes.toString('ascii', 4, 8) === 'ftyp') clips.set(i, { key: key(i), bytes })
+    }
+  }
+}
+
 export async function createClip(paths: Engine, request: Creation, shelf: ReturnType<typeof assetShelf>,
   cancel: AbortSignal, progress: (state: Progress) => void, ffmpeg?: string) {
   if (!validCreation(request)) throw new CreationError('创作参数无效。')
@@ -112,10 +137,14 @@ export async function createClip(paths: Engine, request: Creation, shelf: Return
   const source = await shelf.resolve('source', request.source)
   const photo = await shelf.resolve('photo', request.photo)
   const plan = creationPlan(request)
-  const { mode, seed, seconds, start, anchor, prompts, cpu } = request
+  const { mode, seed, seconds, start, anchor, prompts, cpu, previewShot } = request
+  const indices = shotIndices(request)
+  const cache = mode === 'story' ? storyCache(shelf, paths, request) : undefined
+  const encodePrompts: string[] = []
+  const pending = new Map<number, number>()
   const models = Object.fromEntries(Object.entries(creativeWeights).map(([k, [, name]]) => [k, name]))
   const directory = await mkdtemp(join(tmpdir(), 'hc-creation-'))
-  let state: Progress = { mode, phase: 'starting', seed, steps: plan.steps, count: plan.count, size: plan.size, cpu }
+  let state: Progress = { mode, phase: 'starting', seed, steps: plan.steps, count: plan.count, size: plan.size, cpu, previewShot }
   function update(change: Partial<Progress>) {
     state = { ...state, ...change }
     progress(state)
@@ -127,9 +156,10 @@ export async function createClip(paths: Engine, request: Creation, shelf: Return
     const phase = stage === 'render' ? 'reference' : stage
     update({ phase, step: 0, shot: stage === 'render' ? index + 1 : undefined })
     if (!edit && freemem() < (stage === 'render' ? 2048 : 1024) * MiB) throw new CreationError('当前可用内存过低，请释放内存后重试。')
-    const args = edit ? editArguments(seconds, request.audio && source ? { path: source, start } : undefined)
+    const args = edit ? editArguments(indices.length * plan.keep / 16, request.audio && source ? { path: source, start } : undefined)
       : ['-I', '-B', '-u', paths.worker, paths.engine, directory]
-    const timeout = AbortSignal.timeout((edit ? 2 : 180) * 60_000)
+    const limitMinutes = stage === 'render' && request.profile === 'native' ? 720 : 180
+    const timeout = AbortSignal.timeout((edit ? 2 : limitMinutes) * 60_000)
     const signal = AbortSignal.any([timeout, cancel])
     const child = spawn(edit ? ffmpeg! : paths.python, args, {
       cwd: directory, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
@@ -168,7 +198,8 @@ export async function createClip(paths: Engine, request: Creation, shelf: Return
       } catch { /* Ignore native runtime messages. */ }
     })
     if (edit) child.stdin.end()
-    else child.stdin.end(JSON.stringify({ stage, mode, models, index, seed, ...plan, cpu: state.cpu, source, photo, seconds, start, anchor, prompts }) + '\n')
+    else child.stdin.end(JSON.stringify({ stage, mode, models, index, seed, ...plan, cpu: state.cpu, source, photo, seconds, start,
+      anchor, prompts: stage === 'text' ? encodePrompts : [], embedding: pending.get(index) }) + '\n')
     const code = await closed
     cancel.throwIfAborted()
     if (timeout.aborted) throw new CreationError('当前阶段耗时过长，已停止。')
@@ -193,12 +224,25 @@ export async function createClip(paths: Engine, request: Creation, shelf: Return
       }
     }
     if (mode !== 'pose') {
-      await run('text')
-      for (let index = 0; index < plan.count; index++) {
+      const file = (index: number) => join(directory, `shot-${index}.mp4`)
+      if (mode === 'motion') encodePrompts.push(prompts[0])
+      for (const index of indices) {
+        cancel.throwIfAborted()
+        const cached = cache?.read(index)
+        if (cached) {
+          await writeFile(file(index), cached, { flag: 'wx' })
+          update({ reusedShots: (state.reusedShots ?? 0) + 1 })
+        } else {
+          pending.set(index, mode === 'motion' ? 1 : encodePrompts.push(prompts[index]))
+        }
+      }
+      if (pending.size) await run('text')
+      for (const index of pending.keys()) {
         if (request.photo) await shelf.resolve('photo', request.photo)
         await run('render', index)
+        await cache?.store(index, file(index))
       }
-      const manifest = Array.from({ length: plan.count }, (_, i) => `file 'shot-${i}.mp4'\n`).join('')
+      const manifest = indices.map(i => `file 'shot-${i}.mp4'\n`).join('')
       await writeFile(join(directory, 'shots.txt'), manifest, { flag: 'wx' })
       if (request.audio) await shelf.resolve('source', request.source)
       await run('edit')

@@ -17,9 +17,10 @@ export type Creation = {
   photo?: string
   audio: boolean
   cpu: boolean
-  compact: boolean
+  profile: 'compact' | 'detail' | 'native'
   prompts: string[]
   seed: number
+  previewShot?: number
 }
 export const shotCount = (seconds: number) => Math.ceil(seconds / 2)
 const token = (value: unknown) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
@@ -27,27 +28,37 @@ export function validCreation(input: unknown): input is Creation {
   if (!input || typeof input !== 'object') return false
   const c = input as Creation
   if (!['portrait', 'landscape'].includes(c.size) || !['pose', 'motion', 'story'].includes(c.mode) ||
-    ![c.audio, c.cpu, c.compact].every(v => typeof v === 'boolean') ||
+    typeof c.audio !== 'boolean' || typeof c.cpu !== 'boolean' || !['compact', 'detail', 'native'].includes(c.profile) ||
     !Number.isFinite(c.start) || c.start < 0 || c.start > 3600 ||
     !Number.isInteger(c.seed) || c.seed < 0 || c.seed >= 2 ** 32 ||
     (c.anchor !== null && !(Number.isFinite(c.anchor) && c.anchor >= 0 && c.anchor <= 1)) ||
     !Array.isArray(c.prompts) || c.prompts.length > 15 ||
     (c.photo !== undefined && !token(c.photo)) || (c.source !== undefined && !token(c.source))) return false
   for (const text of c.prompts) if (typeof text !== 'string' || !text.trim() || text.length > 480 || text.includes('\0')) return false
-  if (c.mode === 'story') return !c.source && !c.audio && [15, 20, 30].includes(c.seconds) && c.prompts.length === shotCount(c.seconds)
+  if (c.previewShot !== undefined && (c.mode !== 'story' || !Number.isInteger(c.previewShot) ||
+    c.previewShot < 0 || c.previewShot >= c.prompts.length)) return false
+  if (c.mode === 'story') return c.profile !== 'native' && !c.source && !c.audio &&
+    [15, 20, 30].includes(c.seconds) && c.prompts.length === shotCount(c.seconds)
   if (!c.source || ![2, 4].includes(c.seconds)) return false
   return c.mode === 'pose' ? !c.photo && !c.audio && !c.prompts.length : !!c.photo && c.prompts.length === 1
 }
 
 // The project timeline is measured in output frames. Wan needs one extra boundary sample per window.
 export function creationPlan(request: Creation) {
-  const { compact, mode, seconds } = request
-  const size = compact ? [256, 144] : [320, 192]
+  const { profile, mode, seconds } = request
+  const size = profile === 'native' ? [832, 480] : profile === 'compact' ? [256, 144] : [320, 192]
   if (request.size === 'portrait') size.reverse()
-  const frames = compact && mode !== 'story' ? 17 : 33
+  // Trade additional serial windows for pixels. Keep the optional 480p experiment to one second per pass.
+  const frames = mode === 'story' || profile === 'detail' ? 33 : 17
   const count = mode === 'story' ? shotCount(seconds) : seconds * 16 / (frames - 1)
   const keep = seconds * 16 / count
-  return { size, count, frames, keep, steps: compact ? 16 : 24 }
+  return { size, count, frames, keep, steps: profile === 'compact' ? 16 : 24 }
+}
+
+export function shotIndices(request: Creation) {
+  return request.previewShot === undefined
+    ? Array.from({ length: creationPlan(request).count }, (_, index) => index)
+    : [request.previewShot]
 }
 
 // Editable first pass for scripts. Keep every sentence, even when the story has more beats than cuts.

@@ -1,8 +1,13 @@
 """Run using the same Python as ComfyUI. Pass a ComfyUI directory to compare native UMT5 layers."""
+from io import StringIO
+import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'resources'))
 ENGINE = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
@@ -11,7 +16,35 @@ import av
 import numpy as np
 from PIL import Image
 import torch
+import hearclear_director as director
 from hearclear_pose import bridge_joints, draw, frames, photo, select_actor, write_mp4
+
+
+class WorkerTest(unittest.TestCase):
+    def test_progress_and_memory_never_share_a_line(self):
+        class SlowPipe(StringIO):
+            def write(self, text):
+                middle = len(text) // 2
+                super().write(text[:middle])
+                time.sleep(0)
+                return middle + super().write(text[middle:])
+
+        def send(key):
+            for i in range(50):
+                director.report(key, i)
+
+        pipe = SlowPipe()
+        with patch.object(director, 'CHANNEL', pipe):
+            sampler = threading.Thread(target=send, args=('memory',))
+            sampler.start()
+            send('sample')
+            sampler.join()
+            director.report('done')
+        rows = [json.loads(line) for line in pipe.getvalue().splitlines()]
+        self.assertEqual(len(rows), 101)
+        self.assertEqual(rows[-1], ['done', 0])
+        for event in ('sample', 'memory'):
+            self.assertEqual([value for key, value in rows if key == event], list(range(50)))
 
 
 class MotionTest(unittest.TestCase):
