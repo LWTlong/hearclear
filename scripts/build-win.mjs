@@ -31,7 +31,10 @@ if (demo) {
   await cp(demo, join(app, 'resources/demo.mp4'))
 }
 await cp('resources/glossaries', join(app, 'resources/glossaries'), { recursive: true })
-await cp('resources/hearclear_workflow.py', join(app, 'resources/hearclear_workflow.py'))
+for (const resource of ['hearclear_workflow.py', 'hearclear_generate.py', 'hearclear_comfy_studio.py',
+  'hearclear_comfy_h3.py', 'hearclear_h3_workflow.json', 'hearclear_stitch_workflow.json']) {
+  await cp(join('resources', resource), join(app, 'resources', resource))
+}
 await writeFile(join(app, 'package.json'), JSON.stringify({ name: pkg.name, productName: 'HearClear', version: pkg.version, main: pkg.main }))
 await writeFile(join(app, 'local-runtime.json'), JSON.stringify(paths))
 console.log('Local Windows build:', join(directory, 'HearClear.exe'))

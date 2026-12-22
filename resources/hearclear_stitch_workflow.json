@@ -1,0 +1,54 @@
+{
+  "version": 0.4,
+  "last_node_id": 5,
+  "last_link_id": 4,
+  "nodes": [
+    {
+      "id": 1, "type": "LoadVideo", "title": "第一段视频", "pos": [100, 130], "size": [270, 82],
+      "flags": {}, "order": 0, "mode": 0, "properties": { "Node name for S&R": "LoadVideo" },
+      "inputs": [], "outputs": [{ "name": "VIDEO", "type": "VIDEO", "links": [1] }],
+      "widgets_values": ["section-a.mp4", "image"]
+    },
+    {
+      "id": 2, "type": "LoadVideo", "title": "第二段视频", "pos": [420, 265], "size": [270, 82],
+      "flags": {}, "order": 1, "mode": 0, "properties": { "Node name for S&R": "LoadVideo" },
+      "inputs": [], "outputs": [{ "name": "VIDEO", "type": "VIDEO", "links": [2] }],
+      "widgets_values": ["section-b.mp4", "image"]
+    },
+    {
+      "id": 3, "type": "LoadAudio", "title": "已对齐第一段起点的完整音轨", "pos": [740, 420], "size": [270, 136],
+      "flags": {}, "order": 2, "mode": 0, "properties": { "Node name for S&R": "LoadAudio" },
+      "inputs": [], "outputs": [{ "name": "AUDIO", "type": "AUDIO", "links": [3] }],
+      "widgets_values": ["source-audio.wav", ""]
+    },
+    {
+      "id": 4, "type": "ConcatenateVideo", "title": "按顺序拼接", "pos": [1060, 180], "size": [270, 118],
+      "flags": {}, "order": 3, "mode": 0, "properties": { "Node name for S&R": "ConcatenateVideo" },
+      "inputs": [
+        { "name": "videos", "type": "COMFY_AUTOGROW_V3", "link": null },
+        { "name": "videos.video0", "type": "VIDEO", "link": 1 },
+        { "name": "videos.video1", "shape": 7, "type": "VIDEO", "link": 2 },
+        { "name": "videos.video2", "shape": 7, "type": "VIDEO", "link": null },
+        { "name": "complete_audio", "shape": 7, "type": "AUDIO", "link": 3 }
+      ],
+      "outputs": [{ "name": "VIDEO", "type": "VIDEO", "links": [4] }],
+      "widgets_values": ["auto"]
+    },
+    {
+      "id": 5, "type": "SaveVideo", "title": "导出拼接视频", "pos": [1380, 180], "size": [270, 130],
+      "flags": {}, "order": 4, "mode": 0, "properties": {},
+      "inputs": [{ "name": "video", "type": "VIDEO", "link": 4 }],
+      "outputs": [{ "name": "video", "type": "VIDEO", "links": null }],
+      "widgets_values": ["HearClear/stitched", "mp4", "h264", "auto", "auto"]
+    }
+  ],
+  "links": [
+    [1, 1, 0, 4, 1, "VIDEO"],
+    [2, 2, 0, 4, 2, "VIDEO"],
+    [3, 3, 0, 4, 4, "AUDIO"],
+    [4, 4, 0, 5, 0, "VIDEO"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": { "ds": { "scale": 0.7, "offset": [8, 38] } }
+}

@@ -55,8 +55,42 @@ export type Tab = {
   media: Media | null
 }
 
-export type BrowserState = { hardware?: { name: string; total: number; free: number }; comfy?: boolean; model?: 'small' | 'turbo'; cpu?: boolean; demo?: boolean; cpuFallback?: boolean; tabs: Tab[]; active: number; fullscreen: boolean; remoteHost?: string; saving?: boolean; exportStatus?: string }
+export type VideoGeneration = {
+  id: number
+  phase: 'starting' | 'text' | 'sample' | 'decode' | 'encode' | 'cancelling' | 'done' | 'failed' | 'cancelled'
+  step?: number
+  elapsedMs?: number
+  seed?: number
+  peakMiB?: number
+  reason?: string
+}
+
+export type ComfyStudioProfile = 'compact' | 'balanced'
+export type ComfyStudioState = {
+  phase: 'starting' | 'ready' | 'stopping' | 'failed'
+  profile: ComfyStudioProfile
+  gpu?: { name: string; total: number; free: number }
+  ramFree?: number
+  commitFree?: number
+  running?: number
+  pending?: number
+  node?: string
+  connected?: boolean
+  stoppedForMemory?: boolean
+  reason?: string
+  notice?: string
+}
+
+export type BrowserState = { hardware?: { name: string; total: number; free: number }; comfy?: boolean; model?: 'small' | 'turbo'; cpu?: boolean; demo?: boolean; cpuFallback?: boolean; tabs: Tab[]; active: number; fullscreen: boolean; remoteHost?: string; saving?: boolean; exportStatus?: string;
+  studioAvailable?: boolean
+  studio?: ComfyStudioState
+  video?: { unavailable: string; blocked: boolean; busy: boolean; preset: { width: number; height: number; frames: number; fps: number; steps: number }; job?: VideoGeneration }
+}
 export type Command =
+  | { action: 'openComfyStudio'; profile: ComfyStudioProfile }
+  | { action: 'closeComfyStudio' | 'freeComfyStudio' | 'comfyStudioFiles' }
+  | { action: 'videoStatus' | 'cancelGeneration' }
+  | { action: 'generateVideo'; prompt: string }
   | { action: 'language'; language: Tab['language'] }
   | { action: 'settings' | 'player' | 'live' | 'playNow' | 'local' | 'new' | 'back' | 'forward' | 'reload' | 'stop' | 'home' | 'exitFullscreen' }
   | { action: 'launch'; task: 'watch' | 'srt' | 'mp4' | 'comfy'; language?: Tab['language'] }
@@ -77,6 +111,8 @@ export interface BrowserBridge {
   saveOriginal(id: number): Promise<void>
   exportLocal(id: number, options: import('./export.mjs').ExportOptions): Promise<void>
   cancelExport(): void
+  generatedPreview(id: number): Promise<Uint8Array | null>
+  saveGenerated(id: number): Promise<'saved' | 'cancelled' | 'failed'>
   webCache(clear: boolean): Promise<number>
   chooseModel(name: 'small' | 'turbo'): Promise<boolean>
   settings(): Promise<import('./terms.mjs').Settings>

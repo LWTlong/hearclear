@@ -21,7 +21,10 @@ export function isCommand(value: unknown): value is Command {
     case 'subtitles': return 'mode' in value && (value.mode === 'off' || value.mode === 'original' || value.mode === 'bilingual')
     case 'launch': return 'task' in value && ['watch', 'srt', 'mp4', 'comfy'].some(s => s === value.task) &&
       (!('language' in value) || ['en', 'ja', 'ko', 'auto'].some(lang => lang === value.language))
-    case 'browser': case 'cancelWorkflow': case 'runWorkflow': return true
+    case 'generateVideo': return 'prompt' in value && typeof value.prompt === 'string' && value.prompt.length <= 720 && !!value.prompt.trim()
+    case 'openComfyStudio': return 'profile' in value && (value.profile === 'compact' || value.profile === 'balanced')
+    case 'closeComfyStudio': case 'freeComfyStudio': case 'comfyStudioFiles': return true
+    case 'videoStatus': case 'cancelGeneration': case 'browser': case 'cancelWorkflow': case 'runWorkflow': return true
     case 'editor': return 'id' in value && Number.isSafeInteger(value.id) && 'open' in value && typeof value.open === 'boolean'
     case 'seek': return 'id' in value && Number.isSafeInteger(value.id) && 'startMs' in value && typeof value.startMs === 'number' && Number.isSafeInteger(value.startMs) && value.startMs >= 0 && value.startMs < 86400000
     case 'demo': case 'panel': case 'rebuffer': case 'inline': case 'importCaptions': case 'removeCaptions': return true

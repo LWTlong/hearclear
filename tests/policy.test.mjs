@@ -14,7 +14,12 @@ test('address bar accepts bare hosts; page navigation needs an explicit web URL'
 
 test('untrusted payloads must match the browser or media contract', () => {
   assert.ok(isCommand({ action: 'close', id: 2 }))
-  for (const action of ['browser', 'cancelWorkflow', 'runWorkflow']) assert.ok(isCommand({ action }))
+  for (const action of ['browser', 'cancelWorkflow', 'runWorkflow', 'videoStatus', 'cancelGeneration']) assert.ok(isCommand({ action }))
+  for (const profile of ['compact', 'balanced']) assert.ok(isCommand({ action: 'openComfyStudio', profile }))
+  for (const profile of [null, 'custom', ['compact']]) assert.ok(!isCommand({ action: 'openComfyStudio', profile }))
+  for (const action of ['closeComfyStudio', 'freeComfyStudio', 'comfyStudioFiles']) assert.ok(isCommand({ action }))
+  assert.ok(isCommand({ action: 'generateVideo', prompt: '雪地里奔跑的狐狸' }))
+  for (const prompt of [null, 42, '  ', 'a'.repeat(721)]) assert.ok(!isCommand({ action: 'generateVideo', prompt }))
   assert.ok(isCommand({ action: 'launch', task: 'comfy', language: 'ja' }))
   for (const language of ['fr', null, 1, ['ko']]) assert.ok(!isCommand({ action: 'launch', task: 'comfy', language }))
   assert.ok(!isCommand({ action: 'launch', task: 'unknown' }))

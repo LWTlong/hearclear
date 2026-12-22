@@ -7,6 +7,7 @@ import TranslationSettings from './TranslationSettings.vue'
 import SiteLogin from './SiteLogin.vue'
 import ExportBar from './ExportBar.vue'
 import WorkbenchHome from './WorkbenchHome.vue'
+import ComfyStudio from './ComfyStudio.vue'
 import Transcript from './TranscriptPanel.vue'
 
 
@@ -104,7 +105,8 @@ function clock(seconds: number) {
 </script>
 
 <template>
-  <template v-if="current && !state.fullscreen">
+  <ComfyStudio v-if="state.studio" :studio="state.studio" />
+  <template v-else-if="current && !state.fullscreen">
     <WorkbenchHome v-if="home" :key="current.id" :state="state" />
     <header v-else>
       <div class="top">

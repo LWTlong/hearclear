@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, net, session, 
 import type { IpcMainEvent, WebContents } from 'electron'
 import { basename, join } from 'node:path'
 import { address, isCommand, isMedia, webUrl } from '../shared/policy.mjs'
-import type { BrowserState, Command, LoginAction, LoginResult, SubtitleMode, Tab } from '../shared/browser'
+import type { BrowserState, Command, LoginAction, LoginResult, SubtitleMode, Tab, VideoGeneration } from '../shared/browser'
 import { maxSourceLength } from '../shared/timeline.mjs'
 import { translate, translator } from './translator'
 import { settingsStore } from './settings'
@@ -12,7 +12,9 @@ import { matchesAudio, matchMedia, observedMedia, type Candidate } from '../shar
 import { allowedMediaOrigin, setMediaTestOrigin } from './media-request.mjs'
 import { watchId } from './youtube.mjs'
 import { youtubeSession } from './youtube-session.mjs'
-import { batchTranslator, comfyPaths, hardware, runWorkflow } from './workflow'
+import { batchTranslator, comfyPaths, hardware, runWorkflow, stopWorkflowWorker } from './workflow'
+import { generateVideo, saveGeneratedVideo, videoError, videoPreset, videoReadiness } from './video-generation'
+import { createComfyStudio } from './comfy-studio'
 import { CacheGap, MediaFailure, readWindow, resolveSource, type WebSource } from './audio'
 import { cachedAudio, publicFragment, type Fragments } from './cached-audio.mjs'
 import { playerBuffer, publicVideo, type PublicVideo } from './player-buffer'
@@ -122,6 +124,7 @@ function createBrowser() {
   const scratch = join(app.getPath('userData'), 'subtitle-temp')
   const recovery = recoverScratch(scratch).then(() => true, () => false)
   let saving: AbortController | undefined
+  let testing: AbortController | undefined
   let exportStatus = ''
   const completed = new Map<number, SpeechBlock>()
   let sequence = 0
@@ -191,14 +194,72 @@ function createBrowser() {
   }
 
   function setSubtitles(mode: SubtitleMode) {
+    if (mode !== 'off' && blockForGeneration()) return
     if (subtitles) stopSubtitles(subtitles.page)
     if (mode !== 'off' && active.view && active.frame && active.tab.media) startSubtitles(active,active.view.webContents,mode)
     publish()
   }
 
   const comfy = !!comfyPaths()
+  const studioAvailable = !!comfyPaths('hearclear_comfy_studio.py')
+  const studio = createComfyStudio(window, publish)
   let device: BrowserState['hardware']
   let batch: { page: Page; controller: AbortController } | undefined
+  let videoUnavailable = videoReadiness()
+  let videoJob: VideoGeneration | undefined
+  let videoResult: Uint8Array | undefined
+  let videoController: AbortController | undefined
+  let videoTask: Promise<void> | undefined
+  let videoId = 0
+  const gpuBusy = '视频生成中，完成后可开始翻译或导出'
+  const videoBlocked = () => !!(batch || saving || subtitles || testing || studio.busy)
+
+  function releaseInferenceModels() {
+    stopWorkflowWorker()
+    recognizer.unload()
+    translator.unload()
+    batchTranslator.unload()
+  }
+
+  function blockForGeneration() {
+    if (!videoController && !studio.busy) return false
+    exportStatus = gpuBusy
+    publish()
+    return true
+  }
+
+  async function startVideo(prompt: string) {
+    const id = ++videoId
+    const controller = new AbortController()
+    videoController = controller
+    videoResult = undefined
+    videoJob = { id, phase: 'starting' }
+    publish()
+    const began = performance.now()
+    try {
+      releaseInferenceModels()
+      const result = await generateVideo(prompt, controller.signal, update => {
+        videoJob = { id, ...update }
+        publish()
+      })
+      controller.signal.throwIfAborted()
+      videoResult = result.bytes
+      videoJob = { id, phase: 'done', elapsedMs: Math.round(performance.now() - began), seed: result.seed, peakMiB: result.peakMiB }
+    } catch (error) {
+      videoJob = controller.signal.aborted ? { id, phase: 'cancelled' } : { id, phase: 'failed', reason: videoError(error) }
+    } finally {
+      videoController = undefined
+      if (exportStatus === gpuBusy) exportStatus = ''
+      publish()
+    }
+  }
+
+  app.on('before-quit', event => {
+    if (!videoTask && !studio.busy) return
+    event.preventDefault()
+    videoController?.abort()
+    void Promise.all([videoTask, studio.close()]).then(() => app.quit())
+  })
   let sentTimeline: Segment[] | undefined
   function publish() {
     if (!ready || shell.isDestroyed()) return
@@ -209,12 +270,15 @@ function createBrowser() {
     sentTimeline = timeline
     const tabs = pages.map(p => ({ ...p.tab, rows: p === active && visible ? rows : undefined }))
     const { model, cpu } = settings.get()
-    const state: BrowserState = { demo, comfy, hardware: device, model, cpu, cpuFallback: recognizer.fallback, tabs, active: active.tab.id, fullscreen, remoteHost: settings.remoteHost, saving: !!saving, exportStatus }
+    const state: BrowserState = { demo, comfy, hardware: device, model, cpu, cpuFallback: recognizer.fallback, tabs, active: active.tab.id, fullscreen, remoteHost: settings.remoteHost, saving: !!saving, exportStatus,
+      studioAvailable, studio: studio.state,
+      video: { unavailable: videoUnavailable, blocked: videoBlocked(), busy: !!videoController, preset: videoPreset, job: videoJob } }
     shell.send('browser:state', state)
   }
 
   function layout() {
     if (window.isDestroyed()) return
+    studio.layout()
     const [width, height] = window.getContentSize()
     const y = fullscreen ? 0 : toolbarHeight
     const side = !fullscreen && (active.tab.panel || active.tab.editor || active.tab.login) ? Math.min(356, Math.floor(width * 0.38)) : 0
@@ -233,7 +297,7 @@ function createBrowser() {
   async function translateFile(page: Page) {
     const { tab, file, view } = page
     const duration = Math.round((tab.media?.duration ?? 0) * 1000)
-    if (!file || !view || !duration || duration > 86400000 || page.imported || batch || saving || !comfy) return
+    if (!file || !view || !duration || duration > 86400000 || page.imported || batch || saving || !comfy || blockForGeneration()) return
     stopSubtitles(page)
     const controller = new AbortController()
     batch = { page, controller }
@@ -730,9 +794,34 @@ function createBrowser() {
   }
 
   function command(cmd: Command) {
+    if (cmd.action === 'openComfyStudio') {
+      if (!studio.busy && !videoController && !videoBlocked() && !active.view && !active.tab.settings && !active.tab.browser) {
+        releaseInferenceModels()
+        studio.open(cmd.profile)
+      }
+      return
+    }
+    if (cmd.action === 'closeComfyStudio') { void studio.close(); return }
+    if (cmd.action === 'freeComfyStudio') { void studio.release(); return }
+    if (cmd.action === 'comfyStudioFiles') { void studio.showFiles(); return }
+    if (studio.state) return
     const wc = active.view?.webContents
     if (batch?.page === active && ['language','subtitles','editor','importCaptions','removeCaptions','reload'].includes(cmd.action)) return
     switch (cmd.action) {
+      case 'videoStatus': videoUnavailable = videoReadiness(); publish(); break
+      case 'generateVideo':
+        if (videoController || videoBlocked() || active.view || active.tab.settings || active.tab.browser) break
+        videoUnavailable = videoReadiness()
+        if (videoUnavailable) { publish(); break }
+        videoTask = startVideo(cmd.prompt.trim()).finally(() => { videoTask = undefined })
+        break
+      case 'cancelGeneration':
+        if (videoController && videoJob && !videoController.signal.aborted) {
+          videoJob = { id: videoJob.id, phase: 'cancelling' }
+          videoController.abort()
+          publish()
+        }
+        break
       case 'browser':
         if (active.view || active.tab.settings) newTab()
         active.tab.browser = true
@@ -828,7 +917,7 @@ function createBrowser() {
         break
       }
       case 'live':
-        if (subtitles?.page === active && active.tab.subtitleStatus === 'missing' && active.tab.media && !active.file) {
+        if (!blockForGeneration() && subtitles?.page === active && active.tab.subtitleStatus === 'missing' && active.tab.media && !active.file) {
           active.tab.mode = 'bilingual'
           recognizer.prepare()
           if (!settings.remoteHost) translator.prepare()
@@ -912,7 +1001,7 @@ function createBrowser() {
 
   function bindShortcuts(wc: WebContents) {
     wc.on('before-input-event', (event, key) => {
-      if (key.type !== 'keyDown' || key.isAutoRepeat || key.alt || key.meta) return
+      if (studio.state || key.type !== 'keyDown' || key.isAutoRepeat || key.alt || key.meta) return
       const name = key.key.toLowerCase()
       if (name === 'escape' && fullscreen) leaveFullscreen()
       else if (!key.control) return
@@ -1024,7 +1113,7 @@ function createBrowser() {
     const page = active
     const file = page.file
     const duration = Math.round((page.tab.media?.duration ?? 0) * 1000)
-    if (!trusted(event) || saving || batch || !file || page.tab.id !== id || !validExport(options, duration)) return
+    if (!trusted(event) || saving || batch || !file || page.tab.id !== id || !validExport(options, duration) || blockForGeneration()) return
     const controller = new AbortController()
     saving = controller
     const language = page.tab.language
@@ -1058,7 +1147,23 @@ function createBrowser() {
       publish()
     }
   })
-  let testing: AbortController | undefined
+  ipcMain.handle('generation:preview', (event, id: unknown) => {
+    if (!trusted(event) || videoJob?.id !== id || !videoResult) return null
+    return Uint8Array.from(videoResult)
+  })
+  ipcMain.handle('generation:save', async (event, id: unknown) => {
+    if (!trusted(event) || videoJob?.id !== id || !videoResult) return 'failed'
+    const bytes = videoResult
+    try {
+      const { filePath } = await dialog.showSaveDialog(window, {
+        title: '保存生成的视频', defaultPath: 'HearClear-Wan.mp4', filters: [{ name: 'MP4', extensions: ['mp4'] }]
+      })
+      if (!filePath) return 'cancelled'
+      if (!filePath.toLowerCase().endsWith('.mp4') || filePath.startsWith('\\\\')) return 'failed'
+      await saveGeneratedVideo(filePath, bytes)
+      return 'saved'
+    } catch { return 'failed' }
+  })
   function checkSettings(event: Electron.IpcMainInvokeEvent) {
     if (!trusted(event) || !active.tab.settings) throw Error('Invalid settings request')
   }
@@ -1086,13 +1191,14 @@ function createBrowser() {
   ipcMain.handle('settings:export', (event, rules) => { checkSettings(event); return settings.exportRules(rules) })
   ipcMain.handle('settings:test', async event => {
     checkSettings(event)
-    if (testing) throw Error('Already testing')
+    if (testing || videoController || studio.busy) throw Error('Local job active')
     testing = new AbortController()
+    publish()
     try {
       const result = await translate('Please check your access token.', testing.signal)
       if (!/\p{Script=Han}/u.test(result)) throw Error('Expected Chinese text')
       return result
-    } finally { testing = undefined }
+    } finally { testing = undefined; publish() }
   })
   ipcMain.on('browser:ready', event => { if (trusted(event)) { ready = true; sentTimeline = undefined; publish() } })
   ipcMain.on('browser:command', (event, cmd: unknown) => {

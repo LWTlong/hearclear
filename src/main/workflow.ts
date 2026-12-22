@@ -23,12 +23,12 @@ export async function hardware() {
   } catch { /* CPU hosts have no NVIDIA management utility. */ }
 }
 
-export function comfyPaths() {
+export function comfyPaths(script = 'hearclear_workflow.py') {
   const root = process.env.HEARCLEAR_COMFY_HOME
   if (!root || !isAbsolute(root)) return
   const python = join(root, 'python_embeded', 'python.exe')
   const engine = join(root, 'ComfyUI')
-  const worker = join(app.getAppPath(), 'resources', 'hearclear_workflow.py')
+  const worker = join(app.getAppPath(), 'resources', script)
   if ([python, worker, join(engine, 'execution.py')].every(p => existsSync(p))) return { python, engine, worker }
 }
 
@@ -55,7 +55,11 @@ function startScheduler(paths: NonNullable<ReturnType<typeof comfyPaths>>) {
 
 let scheduler: ReturnType<typeof startScheduler> | undefined
 let idle: NodeJS.Timeout | undefined
-app.once('before-quit', () => scheduler?.stop())
+export function stopWorkflowWorker() {
+  clearTimeout(idle)
+  scheduler?.stop()
+}
+app.once('before-quit', stopWorkflowWorker)
 
 export async function runWorkflow(file: LocalFile, duration: number, language: Tab['language'], raw: SpeechCache,
   cancel: AbortSignal, report: (state: Workflow) => void) {
