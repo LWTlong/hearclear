@@ -1,3 +1,5 @@
+import type { Asset, AssetType, Creation, CreationMode } from './creation.mts'
+
 export type Media = {
   playing: boolean
   seconds: number
@@ -57,8 +59,22 @@ export type Tab = {
 
 export type VideoGeneration = {
   id: number
-  phase: 'starting' | 'text' | 'sample' | 'decode' | 'encode' | 'cancelling' | 'done' | 'failed' | 'cancelled'
+  phase: 'starting' | 'pose' | 'reference' | 'edit' | 'text' | 'sample' | 'decode' | 'encode' | 'cancelling' | 'done' | 'failed' | 'cancelled'
   step?: number
+  mode?: CreationMode
+  cpu?: boolean
+  ramMiB?: number
+  minFreeMiB?: number
+  minCommitMiB?: number
+  usage?: Record<string, number>
+  fallback?: boolean
+  reusedPose?: boolean
+  failedStage?: string
+  steps?: number
+  shot?: number
+  count?: number
+  hits?: number
+  size?: number[]
   elapsedMs?: number
   seed?: number
   peakMiB?: number
@@ -84,12 +100,13 @@ export type ComfyStudioState = {
 export type BrowserState = { hardware?: { name: string; total: number; free: number }; comfy?: boolean; model?: 'small' | 'turbo'; cpu?: boolean; demo?: boolean; cpuFallback?: boolean; tabs: Tab[]; active: number; fullscreen: boolean; remoteHost?: string; saving?: boolean; exportStatus?: string;
   studioAvailable?: boolean
   studio?: ComfyStudioState
-  video?: { unavailable: string; blocked: boolean; busy: boolean; preset: { width: number; height: number; frames: number; fps: number; steps: number }; job?: VideoGeneration }
+  video?: { cast: Asset[]; storyHost?: string; creation: Record<CreationMode, string>; unavailable: string; blocked: boolean; busy: boolean; preset: { width: number; height: number; frames: number; fps: number; steps: number }; job?: VideoGeneration }
 }
 export type Command =
   | { action: 'openComfyStudio'; profile: ComfyStudioProfile }
   | { action: 'closeComfyStudio' | 'freeComfyStudio' | 'comfyStudioFiles' }
   | { action: 'videoStatus' | 'cancelGeneration' }
+  | { action: 'createClip'; creation: Creation }
   | { action: 'generateVideo'; prompt: string }
   | { action: 'language'; language: Tab['language'] }
   | { action: 'settings' | 'player' | 'live' | 'playNow' | 'local' | 'new' | 'back' | 'forward' | 'reload' | 'stop' | 'home' | 'exitFullscreen' }
@@ -111,6 +128,9 @@ export interface BrowserBridge {
   saveOriginal(id: number): Promise<void>
   exportLocal(id: number, options: import('./export.mjs').ExportOptions): Promise<void>
   cancelExport(): void
+  planStory(brief: import('./story.mts').StoryBrief): Promise<import('./story.mts').StoryBoard | null>
+  rememberPhoto(id: string, keep: boolean): Promise<string>
+  pickAsset(kind: AssetType): Promise<Asset | string | null>
   generatedPreview(id: number): Promise<Uint8Array | null>
   saveGenerated(id: number): Promise<'saved' | 'cancelled' | 'failed'>
   webCache(clear: boolean): Promise<number>

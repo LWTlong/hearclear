@@ -1,3 +1,4 @@
+import { validCreation } from './creation.mts'
 import type { Command, Media } from '../shared/browser'
 
 export function webUrl(value: string): string | null {
@@ -21,6 +22,7 @@ export function isCommand(value: unknown): value is Command {
     case 'subtitles': return 'mode' in value && (value.mode === 'off' || value.mode === 'original' || value.mode === 'bilingual')
     case 'launch': return 'task' in value && ['watch', 'srt', 'mp4', 'comfy'].some(s => s === value.task) &&
       (!('language' in value) || ['en', 'ja', 'ko', 'auto'].some(lang => lang === value.language))
+    case 'createClip': return 'creation' in value && validCreation(value.creation)
     case 'generateVideo': return 'prompt' in value && typeof value.prompt === 'string' && value.prompt.length <= 720 && !!value.prompt.trim()
     case 'openComfyStudio': return 'profile' in value && (value.profile === 'compact' || value.profile === 'balanced')
     case 'closeComfyStudio': case 'freeComfyStudio': case 'comfyStudioFiles': return true
