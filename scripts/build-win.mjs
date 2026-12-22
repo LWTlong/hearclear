@@ -32,6 +32,7 @@ if (demo) {
 }
 await cp('resources/glossaries', join(app, 'resources/glossaries'), { recursive: true })
 for (const resource of ['hearclear_workflow.py', 'hearclear_generate.py', 'hearclear_comfy_studio.py',
+  'hearclear_director.py', 'hearclear_umt5.py', 'hearclear_pose.py',
   'hearclear_comfy_h3.py', 'hearclear_h3_workflow.json', 'hearclear_stitch_workflow.json']) {
   await cp(join('resources', resource), join(app, 'resources', resource))
 }

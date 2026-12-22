@@ -32,14 +32,14 @@ function launch(task: 'watch' | 'comfy' | 'srt' | 'mp4') { send({ action:'launch
       <button v-if="state.tabs.length > 1" aria-label="关闭工作台" title="关闭工作台 (Ctrl+W)" @click="send({ action:'close', id:state.active })"><Icon name="close" /></button>
       <button v-if="state.exportStatus" :title="state.saving ? '取消导出' : '关闭提示'" class="job" @click="cancelExport()">{{ state.exportStatus }}<Icon name="close" /></button>
     </div>
-    <VideoGeneration v-if="generation && state.video" :video="state.video" :device="state.hardware" />
-    <section v-else class="desk">
+    <KeepAlive><VideoGeneration v-if="generation && state.video" :video="state.video" :device="state.hardware" /></KeepAlive>
+    <section v-if="!generation || !state.video" class="desk">
       <section class="create-studio" aria-labelledby="create-studio-title">
         <div class="create-copy">
           <Icon name="clip" />
           <div>
             <h3 id="create-studio-title">ComfyUI 创作工作台</h3>
-            <p>{{ !state.studioAvailable ? '需要安装便携版 ComfyUI 运行环境。' : studioBlocked ? '结束当前翻译、导出或生成任务后即可进入。' : '节点画布、模型、素材和队列在本机运行。' }}</p>
+            <p>{{ !state.studioAvailable ? '需要安装便携版 ComfyUI 运行环境。' : studioBlocked ? '结束当前翻译、导出或生成任务后即可进入。' : '自由编辑节点与模型。低显存机器可先用「生成视频」里的动作复刻。' }}</p>
           </div>
         </div>
         <div class="create-controls">

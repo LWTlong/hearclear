@@ -1,3 +1,4 @@
+import { parseStoryboard, storyPrompt, type StoryBrief } from '../shared/story.mts'
 import { ModelRuntime } from './runtime'
 import { protectTerms, type Rule } from '../shared/terms.mjs'
 
@@ -11,11 +12,11 @@ export function configureTranslation(rules: Rule[], service?: Service) {
   remote = service
 }
 
-async function complete(prompt: string, cancel: AbortSignal, service?: Service, local = translator) {
+async function complete(prompt: string, cancel: AbortSignal, service?: Service, local = translator, maxTokens = 384) {
   const body = JSON.stringify({
     messages: [{ role: 'user', content: prompt }],
     ...(service ? { model: service.model } : { temperature: 0.7, top_p: 0.6, top_k: 20 }),
-    max_tokens: 384, stream: false
+    max_tokens: maxTokens, stream: false
   })
   if (!service) return local.post(body, cancel)
   const response = await fetch(service.url, {
@@ -34,6 +35,13 @@ async function complete(prompt: string, cancel: AbortSignal, service?: Service, 
     parts.push(chunk)
   }
   return JSON.parse(Buffer.concat(parts).toString())
+}
+
+export async function planStory(brief: StoryBrief, signal: AbortSignal) {
+  const service = remote
+  if (!service || new URL(service.url).host !== brief.host) throw Error('Provider changed')
+  const response = await complete(storyPrompt(brief), signal, service, translator, 3072)
+  return parseStoryboard(response.choices?.[0]?.message?.content, brief)
 }
 
 export async function translate(text: string, cancel: AbortSignal, language = 'en', local?: ModelRuntime, context = '') {
